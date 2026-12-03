@@ -159,6 +159,8 @@ class UploadScanner(BaseScanner):
                              evidence=f"upload={action} file={filename}\n"
                                       f"url={cand}\n{MARK} 命中",
                              url=cand, confidence="确认")
+                    self.ctx.store.add_shell(cand, "upload-webshell",
+                                             note=f"{filename} @ {action}")
                     executed = True
                     break
                 if any(s in rr.text for s in SHELL_SNIFF) and MARK not in rr.text:

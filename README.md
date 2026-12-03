@@ -1,25 +1,29 @@
-# WebVulnScanner v12.2
+# WebVulnScanner v13.0
 
-> **全功能 Web 漏洞扫描工具｜检测 + 利用验证**
+> **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
 > ⚠️ **仅供授权渗透测试与安全研究使用，未经授权扫描属于违法行为！**
 
-一句话：给它一个域名，它把**资产指纹 → 注入点 → 漏洞验证 → 利用取证 → 整改建议**这一整条链走完，
-报告里的每条结论后面都有可复现的输出（`root:x:0:0:`、`version()=5.7.44`、`uid=0(root)`、shell 回显），
+一句话：给它一个域名，它把**资产指纹 → 注入点 → 漏洞验证 → 利用取证 → 服务级利用 → 攻击链 → 整改建议**这一整条链走完，
+报告里的每条结论后面都有可复现的输出（`root:x:0:0:`、`version()=5.7.44`、`uid=0(root)`、shell 回显、拿到的会话凭据），
 而不是「疑似」两个字。
 
 ---
 
-## ✨ v12.2 亮点
+## ✨ v13.0 亮点
 
 | 能力 | 说明 |
 |---|---|
-| **利用级验证默认开启** | XXE 读文件 / SSRF 打云元数据 / SQLi UNION 取数 / JWT 爆破伪造 / 命令执行回显 / WebShell 上传，`--no-exploit` 一键退回纯检测 |
-| **64 个检测模块** | 覆盖信息收集、配置缺陷、信息泄露、注入类、协议与业务逻辑 |
+| **服务级利用（新增 9 个模块）** | Redis 未授权写 Shell/SSH Key/Cron、MySQL 弱口令 + INTO OUTFILE、Tomcat Manager WAR 部署、ActiveMQ 文件写、Jolokia Logback/Agent、Nacos 认证绕过、Solr 模板注入 RCE、Elasticsearch 未授权、日志投毒 RCE |
+| **攻击链编排** | 11 条链路规则自动串联（SQLi→取数、LFI→投毒→RCE、上传→WebShell…），并在发现端口后自动 pivot 到服务级利用 |
+| **战利品仓库** | 跨模块共享凭据 / 令牌 / 读取的文件 / Shell / 端点，`--session-out` 导出 JSON，报告里单列一节 |
+| **73 个模块** | 检测 + 利用一体化，`--no-exploit` 一键退回纯检测 |
+| **原始请求导入** | `-r req.txt` 直接吃 Burp「Copy as raw」，自动还原目标/头/Cookie/body |
+| **更快** | `--parallel` 被动模块并行；MySQL/Redis 先做端口预检，全量扫描 159s → 14s |
 | **PoC 引擎** | nuclei 兼容子集，8,600+ 模板（1,700+ 高危 CVE），支持 raw 请求、DSL 匹配器、extractor、payload 模糊测试 |
 | **误报治理** | 软 404 相似度校准、弱匹配守卫、跨模块 tag 去重、证据脱敏 |
 | **跨平台** | Windows / Linux / macOS 一致，CI 在 3 平台 × 4 个 Python 版本上跑单元测试 + 冒烟扫描 |
-| **报告** | JSON / HTML / Markdown / CSV，风险评分 + 等级 + 逐类修复建议 |
+| **报告** | JSON / HTML / Markdown / CSV，风险评分 + 等级 + 攻击链 + 战利品 + 逐类修复建议 |
 
 ---
 
@@ -52,13 +56,25 @@ python main.py https://example.com -y --no-exploit
 # 批量目标
 python main.py -f targets.txt --concurrency 5 --html out.html
 
+# 导入 Burp 抓到的原始请求（自动还原目标/头/Cookie/body）
+python main.py -r req.txt --scheme https -y
+
+# 被动模块并行 + 导出战利品
+python main.py https://example.com -y --parallel --session-out loot.json
+
+# 直接打服务（不经过 Web 入口）
+python main.py https://example.com --redis 10.0.0.5:6379 --redis-webroot /var/www/html
+python main.py https://example.com --mysql 10.0.0.6:3306 --mysql-webroot /var/www/html
+
 # Web UI
 python main.py --web      # http://127.0.0.1:5000
 ```
 
 ---
 
-## ⚡ 利用级能力（v12.2 核心）
+## ⚡ 利用级能力（v13.0 核心）
+
+### 1. Web 层（v12.2 已有，v13 补齐证据落库）
 
 | 能力 | 模块 | 做了什么 | 报告里的证据形态 |
 |---|---|---|---|
@@ -68,7 +84,22 @@ python main.py --web      # http://127.0.0.1:5000
 | **JWT 爆破与伪造** | `modules/jwt_check.py` | 内置 40 条弱密钥 + `--jwt-wordlist`；破解后重签提权/延期 token，在「未认证返回 401/403」的端点重放；`alg=none` 无签名伪造 | `secret='secret'`、`/me 401 → 200` |
 | **命令执行** | `modules/lfi.py` | 标记包裹执行 `--exploit-cmd`（默认 `id`）抓真实回显；无回显时 `sleep` / `ping -n` 时延盲注 | `uid=0(root) gid=0(root)` |
 | **文件上传** | `modules/upload.py` | 8 种扩展名变体（`.php`/`.php.jpg`/`.phtml`/`.pHp`/`.php5`/`.php.`/`.jsp`/`.htaccess`）上传后回读，WebShell 可执行即确认 | 上传路径 + 执行回显标记 |
+| **日志投毒 RCE** | `modules/logpoison.py` | 向 UA / Referer / XFF 写 PHP 代码，再用 LFI 依次包含 apache/nginx/`/proc/self/environ`/xampp/iis 日志 | 日志内容 + 代码回显 |
 | **载荷生成** | `modules/payloads.py` | `--gen-payload java/php/python/dotnet/gopher-redis/gopher-cron`，生成反序列化链 / Redis 写 shell / 写 crontab | 直接打印载荷，不扫描 |
+
+### 2. 服务层（v13 新增）
+
+| 能力 | 模块 | 做了什么 | 报告里的证据形态 |
+|---|---|---|---|
+| **Redis 未授权** | `modules/redis_exploit.py` | 纯 Python RESP；`INFO` 取证 → `CONFIG SET dir/dbfilename` + `SET` + `SAVE` 写证明文件 → `--redis-webroot` 写 WebShell / `--redis-ssh-key` 写 `authorized_keys` / `--redis-cron` 写 crontab；**写完自动还原配置并删 key** | `redis_version:6.2.6`、`http://host/wvs_xxx.php?c=id` 回显 |
+| **MySQL 弱口令** | `modules/mysql_exploit.py` | 手写 MySQL 协议（`mysql_native_password` + `caching_sha2_password` fast/full auth），5×14 字典并行爆破；登录后取版本/当前用户/`LOAD_FILE` 读文件/`INTO OUTFILE` 写 Shell/枚举库表 | `version=5.7.44 current_user=root@localhost`、读到的 `/etc/passwd` |
+| **Tomcat Manager** | `modules/tomcat_exploit.py` | 9 组默认口令；成功即内存生成 WAR（含 JSP shell）→ `PUT /manager/text/deploy` 部署 → 回读执行 `id` | `uid=0(root)` + 部署路径 |
+| **ActiveMQ 文件写** | `modules/activemq_exploit.py` | `PUT /fileserver/x.jsp` → `MOVE` 把文件挪进 `admin/` → 访问执行 | shell URL + 回显 |
+| **Jolokia** | `modules/jolokia_exploit.py` | `/jolokia/list` MBean 枚举；`logback` `reloadByURL` 加载远程配置；`jvmtiAgentLoad` 加载 agent jar（`--jolokia-agent`） | MBean 列表 / 加载结果 |
+| **Nacos** | `modules/nacos_exploit.py` | `CVE-2021-29441`（`User-Agent: Nacos-Server` 绕过鉴权建用户）→ 登录拿 token → 批量导出配置中心的 `dataId` | `create user ok`、配置内容片段 |
+| **Solr 模板注入** | `modules/solr_exploit.py` | `CVE-2019-17558`：开 `params.resource.loader.enabled` → `s=${7*7}` 判定 → `ProcessBuilder` 执行命令 | `49`、命令回显 |
+| **Elasticsearch 未授权** | `modules/es_exploit.py` | `/_cat/indices` 列索引 → 抽样 `_search`（脱敏）→ `PUT /_wvs_*/_doc/1` 验证可写后删除 | 索引名列表、样例文档 |
+| **攻击链 pivot** | `core/chains.py` | 端口扫描发现 `6379/6380` 且没有 Redis 结论时，自动把该端口加进 Redis 模块再跑一轮 | 链条最后一环出现 `Redis 未授权` |
 
 ```bash
 python main.py https://target -y                                   # 默认全开
@@ -76,23 +107,42 @@ python main.py https://target -y --exploit-cmd "cat /etc/shadow"   # 换验证�
 python main.py https://target -y --jwt-wordlist rockyou.txt        # 换 JWT 字典
 python main.py https://target -y --dump-limit 50                   # 多取几行表名
 python main.py https://target -y --upload-probe-only               # 只认表单不落地文件
+python main.py https://target --redis 10.0.0.5:6379 --redis-ssh-key ~/.ssh/id_rsa.pub
+python main.py https://target --mysql 10.0.0.6 --mysql-users root,admin --mysql-passwords 123456,root
 python main.py -h --gen-payload gopher-cron --gen-host 10.0.0.5    # 只生成载荷
 ```
 
 关闭方式：`--no-exploit`（或配置 `exploit = false`）。OOB 类检测（Log4Shell / SSRF 回连）需要
 `--canary your.collaborator.net` 才能观测；占位域下仍会注入标记，但只报 INFO。
 
+### 3. 攻击链与战利品
+
+`core/chains.py` 有 11 条链路规则，命中即串成一条完整路径，报告里单独成节：
+
+```
+[CRITICAL] 上传 → WebShell → 命令执行
+  → 识别 multipart 上传表单
+  → 尝试 .php/.phtml/.php.jpg 等 8 种扩展名
+  → 读回上传路径命中标记 wvs49ok
+  → 以 ?c=id 执行系统命令
+  证据: 上传 WebShell 并执行成功（wvs.php）
+```
+
+`--session-out loot.json` 导出跨模块汇总的战利品：凭据、令牌、读取的文件、Shell、端点。
+终端与 HTML 报告里同样有「战利品」小节。
+
 ---
 
-## 🧩 检测模块（64 个）
+## 🧩 模块总览（73 个）
 
 | 分组 | 模块 |
 |---|---|
 | **信息收集与指纹** | 爬虫、信息收集、指纹识别（98 条规则）、版本漏洞提示、robots/sitemap/well-known 情报、WebSocket 端点发现、子域名枚举（含泛解析过滤）、子域名接管指纹 |
 | **配置与传输** | 安全头、安全头策略深度（Referrer/Permissions/COOP/CORP）、SSL/TLS、CSP 深度评估、Cookie 深度分析、配置错误、前端安全、HTTP 方法、动词篡改/WebDAV、Host 头注入、CORS、CORS 高级绕过、CSRF、OAuth/OIDC、会话固定、敏感页缓存 |
 | **信息泄露** | 敏感信息、全站 PII/密钥深扫、JS 密钥/端点、敏感路径暴露（747 条路径）、源码泄露、调试端点、反序列化指示、模板签名库、API 文档发现、CMS 专项 |
-| **注入与漏洞** | SQL 注入（报错/布尔/时间/UNION 取数）、NoSQL、LDAP、XPath、XSS/SSTI、DOM XSS 静态分析、SSI 注入、EL/OGNL 表达式注入、LFI/命令注入、PHP 包装器、路径穿越、XXE、SSRF、CRLF 注入、邮件头注入、CSV 公式注入、HPP、原型链污染、开放重定向、缓存投毒、缓存欺骗、Log4Shell、JWT、GraphQL（含深度/DoS 面） |
+| **注入与漏洞** | SQL 注入（报错/布尔/时间/UNION 取数）、NoSQL、LDAP、XPath、XSS/SSTI、DOM XSS 静态分析、SSI 注入、EL/OGNL 表达式注入、LFI/命令注入、PHP 包装器、路径穿越、XXE、SSRF、CRLF 注入、邮件头注入、CSV 公式注入、HPP、原型链污染、开放重定向、缓存投毒、缓存欺骗、Log4Shell、日志投毒、JWT、GraphQL（含深度/DoS 面） |
 | **主动扫描** | 端口扫描（66 端口，30 个高危 + 带内验证）、目录枚举、文件上传 |
+| **服务级利用（v13）** | Redis 未授权、MySQL 弱口令、Tomcat Manager、ActiveMQ 文件写、Jolokia、Nacos、Solr 模板注入、Elasticsearch 未授权 |
 
 > 重型模块（`exposure` / `ports` / `dirbust` / `subdomain`）请求量较大，用 `--fast`、
 > `--skip <模块>` 或 `--max-requests N` 控制开销。启动时会显示实际加载的规则总量（10000+）。
@@ -164,10 +214,11 @@ requests:
 | 爬虫 | `--no-crawl`、`--max-urls`、`--max-depth` |
 | 作用域 | `--scope`、`--passive` |
 | 利用 | `--no-exploit`、`--exploit-cmd`、`--jwt-wordlist`、`--dump-limit`、`--upload-probe-only` |
+| 服务级利用 | `--redis`、`--redis-webroot`、`--redis-ssh-key`、`--redis-cron`、`--mysql`、`--mysql-users`、`--mysql-passwords`、`--mysql-webroot`、`--jolokia-agent` |
 | PoC | `--poc`、`--poc-tags`、`--poc-severity`、`--poc-all`、`--poc-only`、`--pocs`、`--list-pocs` |
-| 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`-q`、`--no-color` |
+| 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`--session-out`、`-q`、`--no-color` |
 | 模块控制 | `--skip`、`--fast`、`--templates`、`--plugins`、`--wordlist`、`--subdomain-wordlist` |
-| 运行模式 | `-y/--yes`、`--config`、`--web`、`-V/--version` |
+| 运行模式 | `-y/--yes`、`--config`、`--web`、`-V/--version`、`--parallel`、`--no-chains`、`-r/--input-request`、`--scheme` |
 | 载荷生成 | `--gen-payload`、`--gen-cmd`、`--gen-chain`、`--gen-host`、`--gen-port` |
 
 完整说明 `python main.py -h`。
@@ -216,7 +267,7 @@ python main.py https://example.com --config scanner.cfg
 ## 🧪 质量
 
 ```bash
-python -m pytest tests -q          # 57 passed
+python -m pytest tests -q          # 66 passed
 python -m compileall -q core modules utils webui main.py
 ```
 
@@ -228,8 +279,8 @@ CI（`.github/workflows/ci.yml`）：Ubuntu / macOS / Windows × Python 3.10 / 3
 ## 📁 目录结构
 
 ```
-core/      引擎、配置、结果、PoC 引擎、模板引擎、评分、批量、插件加载
-modules/   64 个检测模块（每个文件一个类，继承 BaseScanner）
+core/      引擎、配置、结果、PoC 引擎、模板引擎、评分、批量、插件加载、攻击链、战利品仓库、原始请求解析
+modules/   73 个模块（每个文件一个类，继承 BaseScanner）
 pocs/      8600+ PoC 模板 + index.json 预构建索引
 templates/ 内置 YAML 签名模板
 utils/     HTTP 解析、限速、报告渲染
@@ -244,6 +295,7 @@ tools/     PoC 索引构建等工具
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。近期：
 
+- **v13.0.0** — 新增 9 个服务级利用模块（Redis / MySQL / Tomcat / ActiveMQ / Jolokia / Nacos / Solr / ES / 日志投毒）、攻击链编排与 pivot、战利品仓库、原始请求导入、被动并行，全量扫描 159s → 14s
 - **v12.2.0** — 恢复利用级能力（XXE / SSRF / SQLi 取数 / JWT 爆破 / 命令执行 / 上传 / 载荷生成），修 5 个实测 bug
 - **v12.1.0** — 误报治理、评分标定、PoC 引擎导出与跨平台编码修复
 - **v12.0.1** — PoC 自动化验证引擎 + 8600+ 内置模板

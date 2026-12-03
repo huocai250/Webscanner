@@ -80,6 +80,7 @@ class ScanResult:
         self._tagged: Dict[str, str] = {}      # 语义标签 -> 已记录的最高等级
         self._lock = threading.Lock()
         self.request_count = 0                # 统计发出的请求数
+        self.chains: List[Dict] = []          # 攻击链（v13）
 
     def add(self, category: str, severity: str, detail: str,
             evidence: str = "", url: str = "", confidence: str = "确认",
@@ -108,6 +109,18 @@ class ScanResult:
     def incr_requests(self, n: int = 1):
         with self._lock:
             self.request_count += n
+
+    def add_chain(self, name: str, severity: str, steps: List[str],
+                  evidence: str = "", findings: int = 0) -> bool:
+        """登记一条攻击链（同名只保留一次）。"""
+        with self._lock:
+            if any(c.get("name") == name for c in self.chains):
+                return False
+            self.chains.append({
+                "name": name, "severity": severity.upper(), "steps": list(steps),
+                "evidence": evidence, "findings": findings,
+            })
+        return True
 
     def finish(self):
         self.end_time = datetime.now()

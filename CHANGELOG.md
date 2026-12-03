@@ -1,9 +1,70 @@
 # 更新日志
 
+## v13.0.0 (feature)
+
+**服务级利用 + 攻击链编排**：从「打 Web 漏洞」扩到「打整条基础设施」——Web 层找到的凭据/端口/文件
+直接喂给服务级利用模块，最后串成攻击链、汇总成战利品。
+
+### ⚡ 新增 9 个服务级利用模块
+
+- **Redis 未授权**（modules/redis_exploit.py）：纯 Python RESP 客户端；INFO 取证 → CONFIG SET
+  dir/dbfilename + SET + SAVE 写证明文件 → --redis-webroot 写 WebShell / --redis-ssh-key 写
+  authorized_keys / --redis-cron 写 crontab；写完自动还原 dir/dbfilename 并 DEL 落地 key。
+- **MySQL 弱口令**（modules/mysql_exploit.py）：手写 MySQL 协议（mysql_native_password +
+  caching_sha2_password，含 fast-auth 0x03 / full-auth 0x04）；5×14 字典并行爆破；登录后取
+  版本/当前用户/secure_file_priv、LOAD_FILE 读文件、INTO OUTFILE 写 WebShell、枚举库表。
+- **Tomcat Manager**（modules/tomcat_exploit.py）：9 组默认口令；成功后内存生成 WAR（含 JSP shell）
+  → PUT /manager/text/deploy → 回读执行 id；另含 CVE-2017-12617（PUT 写 JSP）。
+- **ActiveMQ 文件写**（modules/activemq_exploit.py）：PUT /fileserver/x.jsp → MOVE 挪进 admin/ → 执行。
+- **Jolokia**（modules/jolokia_exploit.py）：/jolokia/list MBean 枚举、logback reloadByURL、
+  jvmtiAgentLoad（--jolokia-agent）。
+- **Nacos**（modules/nacos_exploit.py）：CVE-2021-29441（User-Agent: Nacos-Server 绕过鉴权建用户）
+  → 登录拿 token → 批量导出配置中心 dataId。
+- **Solr 模板注入**（modules/solr_exploit.py）：CVE-2019-17558，开 params.resource.loader.enabled
+  → s=${7*7} 判定 → ProcessBuilder 执行命令。
+- **Elasticsearch 未授权**（modules/es_exploit.py）：/_cat/indices 列索引 → 抽样 _search（脱敏）
+  → PUT /_wvs_*/_doc/1 验证可写后删除。
+- **日志投毒 RCE**（modules/logpoison.py）：UA/Referer/XFF 写 PHP 代码 → LFI 包含日志
+  （apache/nginx/proc/self/environ/xampp/iis）→ 区分「可读未执行」与「已执行」。
+
+### 🔗 攻击链与战利品
+
+- **core/chains.py**：11 条链路规则（SQLi→取数、LFI→投毒→RCE、上传→WebShell、Redis→文件写、
+  MySQL→文件读写、Tomcat→WAR→RCE、JWT→伪造、XXE→读文件、SSRF→元数据、Jolokia/Solr/Nacos→
+  中间件接管、ES→数据面）；build_chains() 按命中类别组装，run_pivots() 在端口扫描发现
+  6379/6380 时自动补跑 Redis 利用。
+- **core/store.py**：会话级战利品仓库（凭据/令牌/读取的文件/Shell/端点），全模块写入、
+  --session-out 导出 JSON，终端/HTML/Markdown 报告单列「战利品」小节。
+- 报告新增「攻击链」小节（终端 + HTML + JSON + Markdown）。
+
+### 🛠 其它新增
+
+- **-r/--input-request**（core/rawrequest.py）：直接吃 Burp「Copy as raw」，还原目标/头/Cookie/body，
+  可用 --scheme 覆盖协议。
+- **--parallel**：被动模块并行执行（首个模块仍串行，保证注入点/指纹先就绪）。
+- **--no-chains**：关闭攻击链与 pivot。
+- **服务级目标指定**：--redis / --mysql 支持 HOST:PORT，可多次；--mysql-users / --mysql-passwords
+  覆盖字典；--redis-webroot / --mysql-webroot / --jolokia-agent 指定落地路径。
+- 每个模块结束时打印耗时（`✔ 完成 [模块] 用时 x.xs`），便于定位慢模块。
+
+### ⚡ 性能
+
+- MySQL/Redis 先做端口预检，端口不通直接跳过（Windows 上被拒连接可能耗 2s/次，
+  原先 70 次组合要 143s）；MySQL 字典改为并行 + 命中即停。
+- 全量扫描（本地 fixture）：159s → 14.3s。
+
+### 🧪 测试
+
+- 单元测试 57 → 66：RESP 编码、MySQL lenenc 解析、WAR 生成、原始请求解析（含 CRLF 双写归一）、
+  战利品去重、链组装与去重、新模块导出、端口/字典常量。
+- 实测：服务级模块对未开放端口正确跳过；攻击链输出「上传 → WebShell → 命令执行」「SSRF → 云元数据 / 内网」；
+  战利品导出 `凭据 0 | 令牌 6 | 读取文件 6 | Shell 1`。
+
+
 ## v12.2.0 (feature)
 
 **恢复利用级能力**：取消 v1~v12.1 的「只检测不利用」限制，扫描器默认把攻击链走完并取回证据。
-新增 --no-exploit 一键退回纯检测口径（配置键 xploit，默认 True）。
+新增 --no-exploit 一键退回纯检测口径（配置键 exploit，默认 True）。
 
 ### 🆕 新增利用能力
 

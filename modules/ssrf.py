@@ -168,6 +168,9 @@ class SSRFScanner(BaseScanner):
                              evidence=f"{probe}\n{snippet}",
                              url=url, confidence="确认",
                              tag=f"ssrf-meta:{pname}@{url}")
+                    self.ctx.store.add_token(url, f"ssrf:{label}",
+                                             snippet[:120], note=pname)
+                    self.ctx.store.add_file(url, label, snippet[:400])
                     confirmed = True
                     break
 

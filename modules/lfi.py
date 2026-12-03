@@ -138,6 +138,7 @@ class LFIScanner(BaseScanner):
                      f"[LFI] 参数 '{pname}' 存在本地文件包含（{payload}）",
                      evidence=f"Payload: {payload} @ {url}\n{content}",
                      url=url, confidence="确认", tag=f"lfi:{pname}@{url}")
+            self.ctx.store.add_file(url, payload, content[:400])
             if exploit:
                 self._php_filter_dump(url, method, params, pname)
             return f"lfi:{pname}@{url}"
@@ -158,6 +159,7 @@ class LFIScanner(BaseScanner):
                      f"[LFI] php://filter 读取源码成功: {target}",
                      evidence=f"payload={payload}\n{blob[:400]}", url=url,
                      confidence="确认", tag=f"lfi-src:{target}@{url}")
+            self.ctx.store.add_file(url, f"php://filter:{target}", blob[:400])
             return
 
     @staticmethod

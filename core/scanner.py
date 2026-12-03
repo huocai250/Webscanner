@@ -17,6 +17,7 @@ from typing import Callable, Iterable, List, Optional
 
 from core.config import ScanConfig, USER_AGENTS
 from core.result import ScanResult
+from core.store import SessionStore
 from core.colors import log
 from utils.ratelimit import RateLimiter, polite_delay
 
@@ -91,6 +92,9 @@ class ScanContext:
         # 每线程独立会话（cookie 隔离）：PoC 引擎并发执行模板时，
         # 共享 Session 会让一个模板的 Set-Cookie 串到另一个模板的请求里。
         self._tls = threading.local()
+
+        # 会话级战利品仓库（v13）：凭据、令牌、读取的文件、Shell、端点
+        self.store = SessionStore()
 
     # ---- 会话 --------------------------------------------------------
     def thread_session(self) -> requests.Session:
@@ -196,6 +200,15 @@ class BaseScanner:
 
     def post(self, url: str, data=None, json=None, **kwargs) -> Optional[requests.Response]:
         return self.request("POST", url, data=data, json=json, **kwargs)
+
+    def put(self, url: str, data=None, **kwargs) -> Optional[requests.Response]:
+        return self.request("PUT", url, data=data, **kwargs)
+
+    def patch(self, url: str, data=None, **kwargs) -> Optional[requests.Response]:
+        return self.request("PATCH", url, data=data, **kwargs)
+
+    def delete(self, url: str, **kwargs) -> Optional[requests.Response]:
+        return self.request("DELETE", url, **kwargs)
 
     def request_method(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
         """任意 HTTP 方法（PUT/PATCH/DELETE/HEAD/OPTIONS 等）的统一入口。

@@ -507,7 +507,7 @@ def test_version_source_of_truth():
     import os
     import re
     from core.version import __version__, __tool_version__
-    assert __version__.startswith("12.")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
     assert __tool_version__ == f"WebVulnScanner v{__version__}"
     path = os.path.join(os.path.dirname(__file__), "..", "pyproject.toml")
     with open(path, encoding="utf-8") as f:
@@ -643,6 +643,95 @@ def test_exploit_config_defaults():
     assert cfg.exploit_cmd == "id"
     assert cfg.upload_probe_only is False
     assert cfg.dump_limit == 20
+
+
+# ---------------- v13: 服务级利用 / 攻击链 / 战利品 / 原始请求 ----------------
+def test_resp_encoder():
+    from modules.redis_exploit import RedisClient
+    assert RedisClient.encode("PING") == b"*1\r\n$4\r\nPING\r\n"
+    assert RedisClient.encode("SET", "k", "v") == (
+        b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n")
+
+
+def test_mysql_lenenc_parser():
+    from modules.mysql_exploit import MySQLClient
+    assert MySQLClient._lenenc_int(b"\xfb", 0) == (None, 1)
+    assert MySQLClient._lenenc_int(b"\x05", 0) == (5, 1)
+    assert MySQLClient._lenenc_int(b"\xfc\x01\x01", 0) == (257, 3)
+
+
+def test_war_builder_is_zip():
+    from modules.tomcat_exploit import build_war
+    data = build_war("<%--x--%>")
+    assert data[:2] == b"PK"
+    assert b"WEB-INF/web.xml" in data
+
+
+def test_raw_request_parse():
+    from core.rawrequest import load_raw_request
+    import os
+    import tempfile
+    raw = ("GET /a/b?x=1 HTTP/1.1\r\nHost: t.example\r\n"
+           "Cookie: a=1; b=2\r\nX-Test: y\r\n\r\n")
+    p = os.path.join(tempfile.gettempdir(), "_wvs_raw_test.txt")
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(raw)
+    d = load_raw_request(p, "https")
+    assert d["target"] == "https://t.example/a/b?x=1"
+    assert d["cookies"] == {"a": "1", "b": "2"}
+    assert "host" not in {k.lower() for k in d["headers"]}   # Host 用于拼 target
+    assert d["headers"].get("x-test") == "y"
+    os.remove(p)
+
+
+def test_session_store_dedup():
+    from core.store import SessionStore
+    s = SessionStore()
+    assert s.add_cred("1.1.1.1", "redis", "", "") is True
+    assert s.add_cred("1.1.1.1", "redis", "", "") is False
+    assert s.count()["creds"] == 1
+    assert "凭据" in s.summary_line()
+    assert s.to_dict()["counts"]["creds"] == 1
+
+
+def test_chain_builder():
+    from core.result import ScanResult
+    from core.chains import build_chains
+    r = ScanResult("http://t.example")
+    r.add("SQL注入", "CRITICAL", "报错注入", url="http://t.example/x?id=1")
+    r.add("Redis 未授权", "CRITICAL", "Redis 未授权访问", url="1.1.1.1:6379")
+    names = [c["name"] for c in build_chains(r)]
+    assert any("数据提取" in n for n in names)
+    assert all(c["steps"] for c in build_chains(r))
+
+
+def test_add_chain_dedup():
+    from core.result import ScanResult
+    r = ScanResult("http://t.example")
+    assert r.add_chain("链A", "HIGH", ["a", "b"]) is True
+    assert r.add_chain("链A", "HIGH", ["a", "b"]) is False
+    assert len(r.chains) == 1
+
+
+def test_new_modules_exported():
+    import modules
+    from core.engine import PLAN
+    for name in ("RedisExploitScanner", "MySQLExploitScanner", "TomcatExploitScanner",
+                 "ActiveMQExploitScanner", "JolokiaExploitScanner", "NacosExploitScanner",
+                 "SolrExploitScanner", "ElasticsearchExploitScanner", "LogPoisonScanner"):
+        assert hasattr(modules, name), name
+    assert len(PLAN) >= 70
+
+
+def test_default_ports_and_creds():
+    from modules.redis_exploit import DEFAULT_PORTS
+    from modules.mysql_exploit import DEFAULT_USERS, DEFAULT_PASSWORDS
+    from modules.tomcat_exploit import CREDS
+    from modules.nacos_exploit import DEFAULT_CREDS
+    assert 6379 in DEFAULT_PORTS
+    assert "root" in DEFAULT_USERS and len(DEFAULT_PASSWORDS) >= 10
+    assert any(u == "tomcat" for u, _ in CREDS)
+    assert any(u == "nacos" for u, _ in DEFAULT_CREDS)
 
 
 if __name__ == "__main__":

@@ -99,6 +99,23 @@ class ScanConfig:
     dump_limit: int = 20             # SQL 取数的行数上限
     upload_probe_only: bool = False  # True 时不写入任何文件，只做表单能力识别
 
+    # ---- 服务级利用（v13）----
+    redis_target: list = field(default_factory=list)   # ["host:port", ...]
+    redis_webroot: str | None = None                   # Web 根目录（写 WebShell 用）
+    redis_ssh_key: str | None = None                   # 公钥文件（写 authorized_keys）
+    redis_cron: str | None = None                      # 写计划任务的命令
+    mysql_target: str | None = None                    # "host:port"
+    mysql_users: list = field(default_factory=list)    # 覆盖默认用户表
+    mysql_passwords: list = field(default_factory=list)  # 覆盖默认口令表
+    mysql_webroot: str | None = None                   # INTO OUTFILE 的 Web 根目录
+    jolokia_agent: str | None = None                   # jvmtiAgentLoad 的 agent jar 路径
+
+    # ---- 其它（v13）----
+    session_out: str | None = None      # 战利品（凭据/令牌/文件/Shell）导出 JSON
+    input_request: str | None = None    # 原始 HTTP 请求文件（Burp 抓包）
+    parallel: bool = False              # 被动模块并行执行
+    chains: bool = True                 # 是否组装攻击链
+
     # 跳过模块（模块 name 集合）
     skip: set = field(default_factory=set)
 

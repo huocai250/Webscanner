@@ -210,6 +210,8 @@ class JWTScanner(BaseScanner):
                          evidence=f"token={short} secret={secret}",
                          url=self.target, confidence="确认",
                          tag=f"jwt-cracked:{short}")
+                self.ctx.store.add_token(self.target, "jwt-secret", secret,
+                                         note=f"alg={alg}")
                 self._forge_and_verify(header, payload, secret, token)
             else:
                 log("INFO", "  JWT 密钥未在字典中（可用 --jwt-wordlist 指定更大字典）")

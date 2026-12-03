@@ -5,8 +5,8 @@ Author : 火柴
 GitHub : https://github.com/huocai250
 Warning: 仅供授权渗透测试与安全研究使用，未经授权扫描属于违法行为！
 
-定位：检测/评估型扫描器 —— 探测漏洞是否存在并给出整改建议，
-      不包含利用/提权/数据窃取/持久化等攻击功能。
+定位：检测 + 利用验证型扫描器 —— 探测漏洞 → 验证可利用性 → 取回证据 → 组装攻击链 → 给出整改建议。
+      ``--no-exploit`` 可切回纯检测模式。
 """
 import os
 import re
@@ -23,9 +23,15 @@ from core.config import ScanConfig
 from core.engine import run_scan, total_checks, display_name, DISPLAY
 from core.configfile import load_config_file
 from core.batch import run_batch, load_targets
+from core.rawrequest import load_raw_request
 from utils.http import parse_cookies
 from utils.report import (print_terminal, save_json, save_html,
                           save_markdown, save_csv)
+
+
+def _split(text: str) -> list[str]:
+    """把 "a,b c" 拆成 ["a","b","c"]（兼容中文逗号）。"""
+    return [p for p in re.split(r"[,，\s]+", text.strip()) if p]
 
 
 def parse_args():
@@ -126,8 +132,38 @@ def parse_args():
     ctl.add_argument("--gen-port", type=int, default=6379,
                      help="gopher 载荷的目标端口（默认 6379）")
 
+    svc = p.add_argument_group("服务级利用（v13）")
+    svc.add_argument("--redis", action="append", default=[], metavar="HOST:PORT",
+                     help="指定 Redis 目标（可多次），默认探测目标主机的 6379")
+    svc.add_argument("--redis-webroot", metavar="DIR",
+                     help="Redis 写 WebShell 的 Web 根目录，如 /var/www/html")
+    svc.add_argument("--redis-ssh-key", metavar="FILE",
+                     help="用 Redis 写入 ~/.ssh/authorized_keys 的公钥文件")
+    svc.add_argument("--redis-cron", metavar="CMD",
+                     help="用 Redis 写入 /var/spool/cron 的命令")
+    svc.add_argument("--mysql", metavar="HOST:PORT",
+                     help="指定 MySQL 目标（默认探测目标主机 3306）")
+    svc.add_argument("--mysql-users", metavar="U1,U2",
+                     help="覆盖 MySQL 弱口令用户表")
+    svc.add_argument("--mysql-passwords", metavar="P1,P2",
+                     help="覆盖 MySQL 弱口令口令表")
+    svc.add_argument("--mysql-webroot", metavar="DIR",
+                     help="MySQL INTO OUTFILE 写 WebShell 的 Web 根目录")
+    svc.add_argument("--jolokia-agent", metavar="PATH",
+                     help="Jolokia jvmtiAgentLoad 使用的 agent jar 路径")
+
     misc = p.add_argument_group("运行模式")
     misc.add_argument("--config", metavar="FILE", help="从 scanner.cfg 读取默认参数")
+    misc.add_argument("-r", "--input-request", metavar="FILE",
+                      help="导入原始 HTTP 请求（Burp「Copy as raw」），自动还原目标/头/Cookie/body")
+    misc.add_argument("--scheme", choices=["http", "https"], default="http",
+                      help="配合 --input-request 使用：目标协议（默认 http）")
+    misc.add_argument("--session-out", metavar="FILE",
+                      help="把战利品（凭据/令牌/读取的文件/Shell/端点）导出 JSON")
+    misc.add_argument("--parallel", action="store_true",
+                      help="被动模块并行执行（更快，日志会交错）")
+    misc.add_argument("--no-chains", dest="chains", action="store_false",
+                      help="关闭攻击链组装与 pivot")
     misc.add_argument("-f", "--targets", metavar="FILE", help="批量扫描目标文件（每行一个）")
     misc.add_argument("--concurrency", type=int, default=3, help="批量扫描并发目标数（默认 3）")
     misc.add_argument("--web", action="store_true", help="启动 Web UI（Flask）")
@@ -138,7 +174,19 @@ def parse_args():
 
 def build_config(args, target: str) -> ScanConfig:
     # 1) 起点：默认值
-    cfg = ScanConfig(target=target)
+    cfg = ScanConfig(target=target or "")
+
+    # 1.5) 原始请求导入（Burp 抓包）：决定目标、头、Cookie
+    if getattr(args, "input_request", None):
+        try:
+            req = load_raw_request(args.input_request, getattr(args, "scheme", "http"))
+        except (OSError, ValueError) as e:
+            log("WARN", f"原始请求导入失败: {e}")
+        else:
+            cfg.target = req["target"]
+            cfg.headers.update(req["headers"])
+            cfg.cookies.update(req["cookies"])
+            log("INFO", f"已导入原始请求: {req['method']} {cfg.target}")
 
     # 2) 配置文件覆盖
     if args.config:
@@ -166,6 +214,19 @@ def build_config(args, target: str) -> ScanConfig:
     ov("exploit_cmd", args.exploit_cmd); ov("jwt_wordlist", args.jwt_wordlist)
     ov("dump_limit", args.dump_limit)
 
+    # v13 服务级利用 / 会话导出
+    ov("redis_target", list(args.redis) if args.redis else None)
+    ov("redis_webroot", args.redis_webroot); ov("redis_ssh_key", args.redis_ssh_key)
+    ov("redis_cron", args.redis_cron); ov("mysql_target", args.mysql)
+    ov("mysql_webroot", args.mysql_webroot); ov("jolokia_agent", args.jolokia_agent)
+    ov("session_out", args.session_out)
+    if args.mysql_users:
+        cfg.mysql_users = _split(args.mysql_users)
+    if args.mysql_passwords:
+        cfg.mysql_passwords = _split(args.mysql_passwords)
+    if getattr(args, "parallel", False): cfg.parallel = True
+    if getattr(args, "chains", True) is False: cfg.chains = False
+
     if args.upload_probe_only: cfg.upload_probe_only = True
     if args.exploit is False:  cfg.exploit = False
 
@@ -190,7 +251,10 @@ def build_config(args, target: str) -> ScanConfig:
     # skip 集合
     skip = set(cfg.skip) | {s.strip().lower() for s in args.skip}
     if args.fast:
-        skip |= {"ports", "dirbust", "lfi", "subdomain", "log4shell"}
+        # 快速模式：跳过耗时/重型的模块（含 v13 的服务级利用）
+        skip |= {"ports", "dirbust", "lfi", "subdomain", "log4shell",
+                 "redis", "mysql", "tomcat", "activemq", "jolokia",
+                 "nacos", "solr", "es"}
     cfg.skip = skip
     return cfg
 
@@ -224,6 +288,10 @@ def save_reports(cfg: ScanConfig, result, suffix: str = ""):
     if cfg.auto_report and not any([cfg.json_out, cfg.html_out, cfg.md_out, cfg.csv_out]):
         auto = f"report_{suffix or datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
         save_html(result, auto)
+    store = getattr(result, "store", None)
+    if cfg.session_out and store is not None:
+        store.save(path(cfg.session_out) or cfg.session_out)
+        log("INFO", f"战利品已导出: {cfg.session_out}（{store.summary_line()}）")
 
 
 def safe_host(target: str) -> str:
@@ -320,8 +388,8 @@ def main():
     if args.targets:
         run_targets_file(args); return
 
-    if not args.target:
-        raw("用法: python main.py <目标URL>  |  -f targets.txt  |  --web")
+    if not args.target and not args.input_request:
+        raw("用法: python main.py <目标URL>  |  -r req.txt  |  -f targets.txt  |  --web")
         sys.exit(1)
 
     run_single(args)

@@ -52,6 +52,15 @@ from modules.xxe            import XXEScanner
 from modules.ssrf           import SSRFScanner
 from modules.log4shell      import Log4ShellScanner
 from modules.upload         import UploadScanner
+from modules.logpoison      import LogPoisonScanner
+from modules.redis_exploit  import RedisExploitScanner
+from modules.mysql_exploit  import MySQLExploitScanner
+from modules.tomcat_exploit import TomcatExploitScanner
+from modules.activemq_exploit import ActiveMQExploitScanner
+from modules.jolokia_exploit import JolokiaExploitScanner
+from modules.nacos_exploit  import NacosExploitScanner
+from modules.solr_exploit   import SolrExploitScanner
+from modules.es_exploit     import ElasticsearchExploitScanner
 from modules.subdomain      import SubdomainScanner
 from modules.ports          import PortScanner
 from modules.dirbust        import DirBuster
@@ -74,6 +83,9 @@ __all__ = [
     "XPathInjectionScanner", "XSSScanner", "SSIScanner", "ProtoPollutionScanner",
     "ELInjectionScanner", "LFIScanner", "PHPWrapperScanner", "PathTraversalScanner",
     "XXEScanner", "SSRFScanner", "Log4ShellScanner", "UploadScanner",
+    "LogPoisonScanner", "RedisExploitScanner", "MySQLExploitScanner",
+    "TomcatExploitScanner", "ActiveMQExploitScanner", "JolokiaExploitScanner",
+    "NacosExploitScanner", "SolrExploitScanner", "ElasticsearchExploitScanner",
     "SubdomainScanner",
     "PortScanner", "DirBuster",
 ]

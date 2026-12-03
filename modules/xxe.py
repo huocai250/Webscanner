@@ -133,6 +133,7 @@ class XXEScanner(BaseScanner):
                          evidence=f"{entity_url}\n{content[:400]}",
                          url=endpoint, confidence="确认",
                          tag=f"xxe-file:{endpoint}")
+                self.ctx.store.add_file(endpoint, label, content[:400])
                 break
 
         # ---- 阶段 3：PHP 源码读取（base64 回显）----
@@ -149,6 +150,7 @@ class XXEScanner(BaseScanner):
                          evidence=f"{url}\n{blob[:300]}",
                          url=endpoint, confidence="确认",
                          tag=f"xxe-phpfilter:{endpoint}")
+                self.ctx.store.add_file(endpoint, f"php://filter{target}", blob[:400])
                 break
 
         # ---- 阶段 4：OOB ----
