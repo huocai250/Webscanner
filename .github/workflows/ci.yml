@@ -14,11 +14,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.9", "3.12", "3.13"]
+        # requires-python >= 3.10（见 pyproject.toml）：不测 3.9，
+        # 且 ubuntu-latest（26.04）已无 3.9 预编译包，指定会导致 setup-python 直接失败
+        python: ["3.10", "3.12", "3.13", "3.14"]
+        exclude:
+          # 3.14 在 macOS runner 上可能还没有预编译包，先只在 Linux/Windows 上跑
+          - os: macos-latest
+            python: "3.14"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
 
@@ -36,8 +42,16 @@ jobs:
       - name: 冒烟扫描（本地静态站点，不下外网）
         shell: bash
         run: |
-          python -m http.server 8902 --bind 127.0.0.1 &
-          sleep 2
+          set -euo pipefail
+          python -m http.server 8902 --bind 127.0.0.1 >/dev/null 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for _ in $(seq 1 20); do
+            if python -c "import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(('127.0.0.1',8902))==0 else 1)"; then
+              break
+            fi
+            sleep 1
+          done
           python main.py http://127.0.0.1:8902 -y --fast --no-color -o smoke.json
           python - <<'PY'
           import json, pathlib
