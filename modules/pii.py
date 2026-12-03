@@ -10,6 +10,21 @@ from core.scanner import BaseScanner
 from core.colors import log
 from modules.sensitive import PATTERNS
 
+# PII 类特征只在 pii 模块里跑（sensitive 只留凭据类）。
+# 用 get 取以免与 sensitive.PATTERNS 的裁剪互相牵制。
+PII_PATTERNS = {
+    "Email Address": (r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', "LOW"),
+    "Internal IP":   (r'\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|'
+                      r'172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)\b', "MEDIUM"),
+    "Phone (CN)":    (r'\b1[3-9]\d{9}\b', "LOW"),
+    "Chinese ID Card": (r'\b\d{17}[\dXx]\b', "HIGH"),
+    "Credit Card":   (r'\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|'
+                      r'3[47][0-9]{13})\b', "CRITICAL"),
+}
+
+ALL_PATTERNS = dict(PII_PATTERNS)
+ALL_PATTERNS.update(PATTERNS)
+
 # 高价值且低误报的子集（全站扫描时避免 Email/IP 等高噪声项刷屏）
 SCAN_KEYS = ["AWS Access Key", "AWS Secret Key", "Private Key", "Google API Key",
              "Stripe Key", "GitHub Token", "Slack Token", "JWT Token",
@@ -47,7 +62,7 @@ class PIIScanner(BaseScanner):
         body = r.text
         found = []
         for name in SCAN_KEYS:
-            pat, sev = PATTERNS[name]
+            pat, sev = ALL_PATTERNS[name]
             m = re.search(pat, body)
             if not m:
                 continue

@@ -6,6 +6,56 @@ v4.0: 增加 URL 参数解析/注入、更健壮的表单与链接提取
 import re
 from urllib.parse import urlparse, urljoin, parse_qsl, urlencode, urlunparse
 
+# 多条 Set-Cookie 被压成一行时的切分边界（Expires 里的逗号后面不是 name=，不会被切）
+_SET_COOKIE_BOUNDARY = re.compile(r",\s*(?=[A-Za-z0-9_\-\.]+=)")
+
+
+def parse_set_cookie(value: str):
+    """解析单条 Set-Cookie -> (name, value, attrs)；属性键统一小写。"""
+    if not value:
+        return None
+    head, _, rest = value.partition(";")
+    name, sep, cvalue = head.partition("=")
+    name = name.strip()
+    if not name or not sep:
+        return None
+    attrs = {}
+    for seg in rest.split(";"):
+        seg = seg.strip()
+        if not seg:
+            continue
+        k, _, v = seg.partition("=")
+        attrs[k.strip().lower()] = v.strip()
+    return name, cvalue.strip(), attrs
+
+
+def _split_merged_set_cookie(merged: str):
+    return [p for p in _SET_COOKIE_BOUNDARY.split(merged) if p.strip()]
+
+
+def iter_set_cookies(resp):
+    """列出响应里的全部 Set-Cookie：[(name, value, attrs), ...]。
+
+    优先用 `resp.raw.headers.getlist("Set-Cookie")`（保留多条），
+    退化为解析被合并成一行的情况 —— `resp.cookies` 每个名字只留最后一个，
+    会漏掉同名 Cookie 的不同 Path/Domain。
+    """
+    values = []
+    try:
+        values = list(resp.raw.headers.getlist("Set-Cookie"))
+    except Exception:
+        values = []
+    if not values:
+        merged = resp.headers.get("Set-Cookie")
+        if merged:
+            values = _split_merged_set_cookie(merged)
+    out = []
+    for raw in values:
+        parsed = parse_set_cookie(raw)
+        if parsed:
+            out.append(parsed)
+    return out
+
 
 def extract_forms(html: str, base_url: str = "") -> list[dict]:
     """提取页面中所有表单及其字段（含 action 归一化）。"""

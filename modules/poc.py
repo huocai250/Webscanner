@@ -19,8 +19,9 @@ import re
 from core.scanner import BaseScanner
 from core.colors import log, raw, Colors
 from core.poc_engine import (
-    load_poc_dirs, PocRunner, poc_stats,
+    load_poc_dirs, PocRunner, poc_stats, template_supported,
 )
+from core.version import canary_usable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILTIN_DIR = os.path.join(ROOT, "pocs", "builtin")     # 内置中文应急模板（YAML）
@@ -108,6 +109,7 @@ class PoCScanner(BaseScanner):
 
     def run(self):
         cfg = self.config
+        self.calibrate_soft404()   # 供引擎识别「捕获式站点」，抑制状态码类误报
         templates = load_library(getattr(cfg, "poc_dirs", None))
         if not templates:
             log("WARN", "PoC 模板库为空（pocs/ 缺失？），跳过 PoC 扫描")
@@ -115,31 +117,54 @@ class PoCScanner(BaseScanner):
 
         stats = poc_stats(templates)
         selected = self._select(templates)
+        canary = getattr(cfg, "canary", None)
+        oob_ok = canary_usable(canary)
+
+        # 没有可用的 collaborator 时，OOB 模板的探测标记无处回连，只会制造噪音
+        if not oob_ok:
+            before = len(selected)
+            selected = [t for t in selected if not _uses_oob(t)]
+            if before != len(selected):
+                log("WARN", f"未配置可用的 --canary，跳过 {before - len(selected)} 个 OOB 模板")
+
+        # 引擎不支持的模板（race / code / javascript 等）直接剔除
+        before = len(selected)
+        selected = [t for t in selected if template_supported(t)]
+        if before != len(selected):
+            log("WARN", f"跳过 {before - len(selected)} 个引擎不支持的模板"
+                        f"（race/code/javascript 等）")
+
         if not selected:
             log("INFO", f"PoC 库 {stats['total']} 个模板，当前条件下无匹配模板")
             return
 
-        log("INFO", f"PoC 扫描：库 {stats['total']} 个，选中 {len(selected)} 个执行"
-                    f"（{stats['runnable']} 可运行）")
+        log("INFO", f"PoC 扫描：库 {stats['total']} 个（可运行 {stats['runnable']} / "
+                    f"本引擎支持 {stats['supported']}），选中 {len(selected)} 个执行")
         runner = PocRunner(self, selected, canary=getattr(cfg, "canary", None))
         results = self.map(
             lambda t: (t, runner.run_template(t)), selected,
             workers=max(1, min(self.threads, len(selected))))
         matched = [h for _, hs in results if hs for h in hs]
+        weak = getattr(runner, "weak_skipped", 0)
+        if weak:
+            log("WARN", f"  已忽略 {weak} 个「仅状态码/长度」匹配"
+                        "（疑似捕获式站点/软 404，避免整库假阳性）")
         if not matched:
             log("INFO", "  PoC 带内未命中")
 
         oob_sent = 0
-        for tpl, hs in results:
-            if not hs and _uses_oob(tpl):
-                oob_sent += 1
-                self.add("PoC验证", "INFO",
-                         f"[PoC:{tpl.get('id')}] 已发送 OOB 探测，"
-                         "请到 --canary 指定的 collaborator 确认回连",
-                         evidence=f"canary: {getattr(cfg, 'canary', None) or 'oob.canary.example'}",
-                         url=self.target, confidence="信息")
-        if oob_sent:
-            log("INFO", f"  OOB 探测已发送 {oob_sent} 个模板（需 collaborator 确认）")
+        if oob_ok:
+            for tpl, hs in results:
+                if not hs and _uses_oob(tpl):
+                    oob_sent += 1
+                    self.add("PoC验证", "INFO",
+                             f"[PoC:{tpl.get('id')}] 已发送 OOB 探测，"
+                             "请到 --canary 指定的 collaborator 确认回连",
+                             evidence=f"canary: {canary}",
+                             url=self.target, confidence="信息",
+                             tag=f"oob:{tpl.get('id')}")
+            if oob_sent:
+                log("INFO", f"  OOB 探测已发送 {oob_sent} 个模板（需 collaborator 确认）")
 
         by_sev = {}
         for h in matched:

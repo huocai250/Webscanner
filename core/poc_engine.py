@@ -419,18 +419,73 @@ def glob_join(d, ext):
     return glob.glob(os.path.join(d, "**", ext), recursive=True)
 
 
+SUPPORTED_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+# 只判断「请求成功」而不看内容的 matcher：status/size，以及只声明 headers 名单
+# （仅判存在）的 header matcher。这类组合在捕获式站点上必然全中。
+_WEAK_MATCHER_TYPES = ("status", "size")
+
+
+def _weak_matchers(matchers) -> bool:
+    for m in matchers:
+        mtype = str(m.get("type", "status")).lower()
+        if mtype == "header" and not (m.get("values") or m.get("value")):
+            continue
+        if mtype in _WEAK_MATCHER_TYPES:
+            continue
+        return False
+    return True
+
+# 本引擎不实现的 nuclei 协议/特性：命中即视为「无法真实执行」
+UNSUPPORTED_PROTOCOLS = ("code", "javascript", "tcp", "udp", "dns", "websocket",
+                         "headless", "ssl", "file", "whois")
+
+
+def template_supported(tpl) -> bool:
+    """判断模板是否能被本引擎真实执行（方法/协议/特性支持矩阵）。
+
+    用于在「库里有 8600 个模板」和「实际能跑多少」之间给出诚实的数字，
+    避免把 code/javascript/race 类模板当成有效覆盖。
+    """
+    if not isinstance(tpl, dict):
+        return False
+    for key in UNSUPPORTED_PROTOCOLS:
+        if tpl.get(key):
+            return False
+    reqs = tpl.get("http") or tpl.get("requests") or []
+    if not isinstance(reqs, list) or not reqs:
+        return False
+    for req in reqs:
+        if not isinstance(req, dict):
+            return False
+        if req.get("race") or req.get("race_count") or req.get("fuzzing"):
+            return False
+        methods = req.get("method")
+        if methods is None:
+            continue
+        seq = methods if isinstance(methods, (list, tuple)) else [methods]
+        for m in seq:
+            if str(m).upper() not in SUPPORTED_METHODS:
+                return False
+    return True
+
+
 def poc_stats(templates):
-    """统计模板库：总数 / 各严重级 / 可运行 HTTP 模板数。"""
+    """统计模板库：总数 / 各严重级 / 可运行 HTTP 模板数 / 本引擎可真实执行数。"""
     total = len(templates)
     sev = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     runnable = 0
+    supported = 0
     for t in templates:
         s = str((t.get("info") or {}).get("severity", "info")).lower()
         sev[s] = sev.get(s, 0) + 1
         reqs = t.get("http") or t.get("requests") or []
         if any(isinstance(r, dict) and (r.get("method") or r.get("path") or r.get("paths") or r.get("raw")) for r in reqs):
             runnable += 1
-    return {"total": total, "runnable": runnable, "severity": sev}
+        if template_supported(t):
+            supported += 1
+    return {"total": total, "runnable": runnable, "supported": supported,
+            "severity": sev}
 
 
 # ---------------- PoC 运行器 ----------------
@@ -625,6 +680,11 @@ class PocRunner:
         matchers = req.get("matchers") or []
         if not matchers:
             return False
+        # 捕获式站点（任何路径都返回同一个 200 页面）上，"仅状态码/长度/头存在"
+        # 的 matcher 会 100% 假阳性。结果与软 404 样本一致时直接判为不命中。
+        if getattr(resp, "_wvs_soft404", False) and _weak_matchers(matchers):
+            self.weak_skipped = getattr(self, "weak_skipped", 0) + 1
+            return False
         cond = str(req.get("matchers-condition", "or")).lower()
         results = [self._match_one(m, resp, state, req_index) for m in matchers]
         return all(results) if cond == "and" else any(results)
@@ -751,20 +811,33 @@ class PocRunner:
         return [{k: cleaned[k][i % len(cleaned[k])] for k in names} for i in range(n)]
 
     # ---- 单请求执行 ----
+    def _is_soft404(self, resp):
+        """借用扫描器的软 404 判定（未校准过时返回 False）。"""
+        try:
+            return bool(self.s.is_soft404(resp))
+        except Exception:
+            return False
+
     def _do_request(self, req, vars_, state, req_index):
         requests_ = self._build_request(req, vars_)
         out = []
         for method, url, headers, body in requests_:
-            r = None
+            method = (method or "GET").upper()
             allow_redirects = bool(req.get("redirects", True))
-            if method == "POST":
-                r = self.s.post(url, data=body, headers=headers or None,
-                                allow_redirects=allow_redirects)
+            kwargs = {"headers": headers or None, "allow_redirects": allow_redirects}
+            # 旧实现：非 POST 一律走 GET，PUT/PATCH/DELETE 模板被静默降级成 GET，
+            # 既打不到真实方法，也会把「200 命中」误判成漏洞。
+            if body is not None and method in ("POST", "PUT", "PATCH"):
+                r = self.s.request_method(method, url, data=body, **kwargs)
             else:
-                r = self.s.get(url, headers=headers or None,
-                               allow_redirects=allow_redirects)
+                r = self.s.request_method(method, url, **kwargs)
             if r is None:
                 continue
+            if self._is_soft404(r):
+                try:
+                    r._wvs_soft404 = True
+                except Exception:
+                    pass
             ex = self._extract(req, r, vars_)
             state["extracted"].update(ex)
             state["responses"].append(r)
@@ -787,7 +860,10 @@ class PocRunner:
 
         base = self._base_vars(tpl)
         state = {"extracted": {}, "responses": [], "payload": {}}
-        cookie_snapshot = _snapshot_cookies(self.s.session)
+        # 每个线程用自己的 Session：多线程跑模板时，共享 jar 会让 A 模板的
+        # Set-Cookie 串进 B 模板的请求，也会互相清空对方刚拿到的会话。
+        sess = self.s.thread_session()
+        cookie_snapshot = _snapshot_cookies(sess)
 
         try:
             for req in requests_:
@@ -795,7 +871,7 @@ class PocRunner:
                     continue
                 # cookie 复用控制：默认不跨请求复用，cookie:true 时保留
                 if not req.get("cookie"):
-                    _restore_cookies(self.s.session, cookie_snapshot)
+                    _restore_cookies(sess, cookie_snapshot)
                 combos = self._payload_combos(req)
                 for combo in combos:
                     vars_ = self._vars_with(tpl, req, base, payload=combo,
@@ -817,7 +893,7 @@ class PocRunner:
                             # 命中即停：避免同模板多路径/多请求重复报告
                             return hits
         finally:
-            _restore_cookies(self.s.session, cookie_snapshot)
+            _restore_cookies(sess, cookie_snapshot)
         return hits
 
 

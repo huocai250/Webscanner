@@ -1,4 +1,4 @@
-# WebVulnScanner v12.0
+# WebVulnScanner v12.2
 
 > **全功能 Web 漏洞扫描工具**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -8,7 +8,9 @@ WebVulnScanner 是一款**检测 / 评估型**安全扫描器（与 OWASP ZAP、
 它探测目标是否存在常见漏洞、梳理攻击面并给出整改建议，**不包含利用、提权、
 数据窃取或持久化功能**（详见「关于漏洞利用」）。请仅在已获得书面授权的目标上使用。
 
-**v12 亮点**：63 个检测模块 + **PoC 自动化验证引擎**（兼容 nuclei 模板语法），内置 **8600+ PoC 模板**（含 1700+ 高危/严重 CVE 验证）；默认执行内置应急集（Log4Shell / Spring4Shell / Shiro / Struts2 / ThinkPHP / Fastjson / WebLogic / Confluence 等）+ 指纹匹配的库模板，可用 `--poc-all` 全库扫描。v11 的 62 个模块与 1500+ 检测规则全部保留。
+**v12.2 亮点**：**利用级能力默认全开**（`--no-exploit` 可关闭）—— XXE 读文件、SSRF 云元数据 / 内网探测 / gopher 打 Redis、SQLi UNION 取数、JWT 密钥爆破 + 伪造重放、命令执行回显、WebShell 上传验证，全部内置。
+
+**v12 亮点**：64 个检测模块 + **PoC 自动化验证引擎**（兼容 nuclei 模板语法），内置 **8600+ PoC 模板**（含 1700+ 高危/严重 CVE 验证）；默认执行内置应急集（Log4Shell / Spring4Shell / Shiro / Struts2 / ThinkPHP / Fastjson / WebLogic / Confluence 等）+ 指纹匹配的库模板，可用 `--poc-all` 全库扫描。v11 的 62 个模块与 1500+ 检测规则全部保留。
 
 ---
 
@@ -80,12 +82,24 @@ python main.py https://example.com --pocs my_pocs
 （MIT 协议，见 `pocs/nuclei/LICENSE.md`），已剔除口令爆破/用户枚举/令牌喷洒等类别；
 29 个内置应急模板（`pocs/builtin/`）为项目自带，聚焦国内外主流高危漏洞。
 
-### 安全边界（与 v1~v11 一以贯之）
+### 利用级能力（v12.2 起默认开启）
 
-PoC 引擎只做**漏洞验证**：默认载荷为无害标记/版本指纹/回显式探测，不包含
-破坏性利用（数据清除、持久化、木马落地）、数据窃取或口令爆破。`--canary`
-默认值 `oob.canary.example` 为占位域名，OOB 类模板只有在配置你自己的
-collaborator 后才能观测确认。请仅对已获**书面授权**的目标使用。
+v12.2 取消了 v1~v12.1 的「只检测不利用」限制，扫描器会真的把链路走完：
+
+| 能力 | 模块 | 落地行为 |
+|---|---|---|
+| XXE 读文件 | `modules/xxe.py` | 外部实体读 `/etc/passwd`、`win.ini`、php://filter 取源码 |
+| SSRF 打云 / 内网 | `modules/ssrf.py` | AWS/GCP/Azure/阿里云/腾讯云元数据、内网端口探测、`gopher://` 打 Redis |
+| SQLi 取数 | `modules/sqli.py` | UNION 联合查询取 version/db/user、枚举表名 |
+| JWT 爆破与伪造 | `modules/jwt_check.py` | 内置 40 条弱密钥字典 + `--jwt-wordlist`，破解后重签提权 token 并重放验证 |
+| 命令执行 | `modules/lfi.py` | 标记包裹执行 `--exploit-cmd`（默认 `id`）并抓回显，支持时延盲注 |
+| 文件上传 | `modules/upload.py` | 上传 PHP/JSP WebShell 变体，回连验证是否可执行 |
+| 载荷生成 | `modules/payloads.py` | `--gen-payload java/php/python/dotnet/gopher-redis/gopher-cron` |
+
+关闭方式：`--no-exploit`（退回纯检测口径，所有利用动作不发出）。
+`modules/upload.py --upload-probe-only` 可只识别上传表单不落地文件。
+`--canary` 默认值 `oob.canary.example` 为占位域名，OOB 类检测只有配置自己的
+collaborator 后才能观测确认（Log4Shell 在占位域下仍会注入标记，但只报 INFO）。
 
 ---
 
@@ -162,14 +176,15 @@ python -m webscanner https://example.com
 
 ---
 
-## 关于漏洞利用（重要）
+## 关于漏洞利用
 
-本工具**刻意只做「检测」不做「利用」**。它会告诉你某处是否存在 SQL 注入 /
-SSRF / XXE / 路径穿越等，并给出证据与整改建议，但**不会**：
-自动 dump 数据库、反弹 Shell、生成 Cookie 窃取 payload、通过 SSRF 读取
-云元数据 / 内网 / 文件、通过 XXE 外带数据，或爆破 JWT 密钥 / 登录口令。
-这些「利用」步骤会把「发现弱点」变成「实施攻击 / 窃取数据 / 取得控制权」，
-超出评估型扫描器的职责。合法授权的漏洞验证若确需利用，请使用相应专用工具。
+v12.2 起利用级验证是**默认行为**：发现弱点后会用最小代价把证据取回来
+（读一个文件、查一次 version()、执行一条 `id`、上传一个只回显标记的 shell），
+让报告里的每条结论都有可复现的输出，而不是「疑似」两个字。
+
+会自动执行的动作清单见上表；`--no-exploit` 关掉后行为回到 v12.1 口径。
+反弹 Shell、持久化、数据批量导出**没有**内置——需要时用 `--exploit-cmd`
+换命令、或用 `--gen-payload` 生成载荷手工接续。
 
 ---
 

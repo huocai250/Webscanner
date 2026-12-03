@@ -8,11 +8,14 @@ Author: 火柴 | GitHub: huocai250
 依赖： pip install flask
 说明： 仅供本地授权测试使用；界面上仍会要求你确认已获授权。
 """
+import hmac
 import os
+import re
 import sys
 import json
 import queue
 import threading
+import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,8 +32,79 @@ from utils.report import save_html
 
 app = Flask(__name__)
 
-# scan_id -> {"q": Queue, "result": ScanResult|None, "done": bool}
+# scan_id -> {"q": Queue, "result": ScanResult|None, "done": bool, "touched": ts}
 SCANS = {}
+
+_SID_RE = re.compile(r"^[0-9a-f]{12}$")
+SCAN_TTL = 3600        # 已完成扫描在内存里的保留秒数
+MAX_SCANS = 200        # 兜底上限
+MAX_THREADS = 64
+MAX_URLS = 1000
+MAX_RATE = 50.0
+REPORT_DIR = os.environ.get("WVS_REPORT_DIR", "webui_reports")
+
+
+def _cleanup_scans():
+    """回收过期 / 超量的扫描记录。
+
+    旧实现 SCANS 只增不减，长期运行必然吃掉全部内存；顺带删掉对应的报告文件。
+    """
+    now = time.time()
+    for sid in [s for s, v in SCANS.items()
+                if v.get("done") and now - v.get("touched", now) > SCAN_TTL]:
+        SCANS.pop(sid, None)
+        _remove_report(sid)
+    if len(SCANS) > MAX_SCANS:
+        done = sorted((v.get("touched", 0), s) for s, v in SCANS.items() if v.get("done"))
+        for _ts, sid in done[:len(SCANS) - MAX_SCANS]:
+            SCANS.pop(sid, None)
+            _remove_report(sid)
+
+
+def _remove_report(sid):
+    try:
+        os.remove(os.path.join(REPORT_DIR, f"report_{sid}.html"))
+    except OSError:
+        pass
+
+
+def _valid_sid(sid):
+    """sid 必须是 12 位小写 hex，杜绝 report_<sid>.html 路径穿越。"""
+    return bool(_SID_RE.match(sid or ""))
+
+
+def _to_int(value, default, low, high):
+    try:
+        return max(low, min(int(value), high))
+    except (TypeError, ValueError):
+        return default
+
+
+def _to_float(value, default, low, high):
+    try:
+        return max(low, min(float(value), high))
+    except (TypeError, ValueError):
+        return default
+
+
+def _token():
+    return os.environ.get("WVS_TOKEN", "").strip()
+
+
+def _auth_ok():
+    """仅在设置了 WVS_TOKEN 时校验：支持 X-Auth-Token 头或 ?token= 查询参数。"""
+    expected = _token()
+    if not expected:
+        return True
+    given = request.headers.get("X-Auth-Token") or request.args.get("token") or ""
+    return hmac.compare_digest(given, expected)
+
+
+@app.before_request
+def _guard():
+    if not _auth_ok():
+        return jsonify({"error": "未授权：缺少或错误的 WVS_TOKEN"}), 401
+    return None
 
 PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -102,6 +176,9 @@ a{color:var(--acc)}
 <script>
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 '>':'&gt;','"':'&quot;'}[c]));}
+const TOKEN=new URLSearchParams(location.search).get('token')||'';
+function withTok(u){if(!TOKEN)return u;return u+(u.indexOf('?')>=0?'&':'?')+'token='+
+  encodeURIComponent(TOKEN);}
 function startScan(){
   const t=document.getElementById('target').value.trim();
   if(!t){alert('请输入目标 URL');return;}
@@ -110,7 +187,9 @@ function startScan(){
   document.getElementById('progress').style.display='block';
   document.getElementById('rows').innerHTML='';
   document.getElementById('report').innerHTML='';
-  fetch('/scan',{method:'POST',headers:{'Content-Type':'application/json'},
+  fetch(withTok('/scan'),{method:'POST',
+    headers:Object.assign({'Content-Type':'application/json'},
+      TOKEN?{'X-Auth-Token':TOKEN}:{}),
     body:JSON.stringify({target:t,threads:+document.getElementById('threads').value,
     rate:+document.getElementById('rate').value,max_urls:+document.getElementById('maxurls').value,
     passive:document.getElementById('passive').checked,
@@ -121,7 +200,7 @@ function startScan(){
    .catch(e=>{alert('启动失败:'+e);document.getElementById('go').disabled=false;});
 }
 function listen(id){
-  const es=new EventSource('/stream/'+id);
+  const es=new EventSource(withTok('/stream/'+id));
   es.onmessage=ev=>{
     const d=JSON.parse(ev.data);
     if(d.type==='progress'){
@@ -141,7 +220,7 @@ function render(d){
   document.getElementById('summary').innerHTML='风险评分 <b>'+d.score+'/100</b> ['+d.grade+
     '] · 发现 '+d.total_findings+' 项 · 耗时 '+d.elapsed+' · 请求 '+d.requests;
   if(d.report_url){document.getElementById('report').innerHTML=
-    '<p>📄 <a href="'+d.report_url+'" target="_blank">查看完整 HTML 报告</a></p>';}
+    '<p>📄 <a href="'+esc(withTok(d.report_url))+'" target="_blank">查看完整 HTML 报告</a></p>';}
   const rows=document.getElementById('rows');rows.innerHTML='';
   d.findings.forEach(f=>{
     const tr=document.createElement('tr');
@@ -167,11 +246,12 @@ def scan():
     if not target:
         return jsonify({"error": "缺少目标"}), 400
 
+    _cleanup_scans()
     cfg = ScanConfig(
         target=target,
-        threads=int(data.get("threads", 10)),
-        rate=float(data.get("rate", 0)),
-        max_urls=int(data.get("max_urls", 50)),
+        threads=_to_int(data.get("threads"), 10, 1, MAX_THREADS),
+        rate=_to_float(data.get("rate"), 0.0, 0.0, MAX_RATE),
+        max_urls=_to_int(data.get("max_urls"), 50, 1, MAX_URLS),
         passive=bool(data.get("passive", False)),
         poc_all=bool(data.get("poc_all", False)),
         poc_tags=[data.get("poc_tags", "")] if data.get("poc_tags") else [],
@@ -181,9 +261,10 @@ def scan():
         cfg.skip.add("poc")     # 未勾选 PoC 验证时跳过该模块
     sid = uuid.uuid4().hex[:12]
     q = queue.Queue()
-    SCANS[sid] = {"q": q, "result": None, "done": False}
+    SCANS[sid] = {"q": q, "result": None, "done": False, "touched": time.time()}
 
     def progress(cn, done, total, findings):
+        SCANS[sid]["touched"] = time.time()
         q.put({"type": "progress", "module": cn, "done": done,
                "total": total, "findings": findings})
 
@@ -193,8 +274,8 @@ def scan():
             SCANS[sid]["result"] = res
             report_url = None
             try:
-                os.makedirs("webui_reports", exist_ok=True)
-                path = os.path.join("webui_reports", f"report_{sid}.html")
+                os.makedirs(REPORT_DIR, exist_ok=True)
+                path = os.path.join(REPORT_DIR, f"report_{sid}.html")
                 save_html(res, path)
                 report_url = "/report/" + sid
             except Exception:
@@ -211,7 +292,9 @@ def scan():
                    "report_url": None, "findings": [],
                    "error": str(e)})
         finally:
-            SCANS[sid]["done"] = True
+            if sid in SCANS:
+                SCANS[sid]["done"] = True
+                SCANS[sid]["touched"] = time.time()
             q.put(None)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -220,7 +303,7 @@ def scan():
 
 @app.route("/stream/<sid>")
 def stream(sid):
-    if sid not in SCANS:
+    if not _valid_sid(sid) or sid not in SCANS:
         return "not found", 404
     q = SCANS[sid]["q"]
 
@@ -235,7 +318,9 @@ def stream(sid):
 
 @app.route("/report/<sid>")
 def report(sid):
-    path = os.path.join("webui_reports", f"report_{sid}.html")
+    if not _valid_sid(sid):
+        return "报告不存在", 404
+    path = os.path.join(REPORT_DIR, f"report_{sid}.html")
     if not os.path.exists(path):
         return "报告不存在", 404
     with open(path, encoding="utf-8") as f:
@@ -244,8 +329,13 @@ def report(sid):
 
 def main():
     host = os.environ.get("WVS_HOST", "127.0.0.1")
-    port = int(os.environ.get("WVS_PORT", "5000"))
+    port = _to_int(os.environ.get("WVS_PORT"), 5000, 1, 65535)
+    token = _token()
     print(f"[*] WebVulnScanner Web UI -> http://{host}:{port}")
+    if token:
+        print("[*] 已启用 WVS_TOKEN 鉴权，访问地址需带参数：?token=<你的令牌>")
+    else:
+        print("[*] 未设置 WVS_TOKEN：请勿将本界面暴露到非可信网络（无鉴权）")
     app.run(host=host, port=port, threaded=True)
 
 

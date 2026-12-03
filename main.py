@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WebVulnScanner v12.0 — 全功能 Web 漏洞扫描工具（含自动化 PoC 验证）
+WebVulnScanner — 全功能 Web 漏洞扫描工具（含自动化 PoC 验证）
 Author : 火柴
 GitHub : https://github.com/huocai250
 Warning: 仅供授权渗透测试与安全研究使用，未经授权扫描属于违法行为！
@@ -17,9 +17,10 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import colors
+from core.version import __tool_version__
 from core.colors import banner, log, raw, Colors
 from core.config import ScanConfig
-from core.engine import run_scan, display_name, DISPLAY
+from core.engine import run_scan, total_checks, display_name, DISPLAY
 from core.configfile import load_config_file
 from core.batch import run_batch, load_targets
 from utils.http import parse_cookies
@@ -30,10 +31,12 @@ from utils.report import (print_terminal, save_json, save_html,
 def parse_args():
     p = argparse.ArgumentParser(
         prog="webscanner",
-        description="WebVulnScanner v12.0 — 仅供授权渗透测试使用",
+        description=f"{__tool_version__} — 仅供授权渗透测试使用",
         formatter_class=argparse.RawTextHelpFormatter,
     )
     p.add_argument("target", nargs="?", help="目标 URL，例如 https://example.com")
+    p.add_argument("-V", "--version", action="version", version=__tool_version__,
+                   help="显示版本号并退出")
 
     net = p.add_argument_group("网络")
     net.add_argument("-t", "--threads", type=int, help="并发线程数（默认 10）")
@@ -99,6 +102,29 @@ def parse_args():
                      help=f"跳过模块，可多次: {', '.join(DISPLAY)}")
     ctl.add_argument("--fast", action="store_true",
                      help="快速模式（跳过端口/目录/LFI/子域名/Log4Shell）")
+    ctl.add_argument("--no-exploit", dest="exploit", action="store_false",
+                     help="关闭利用级能力（XXE 读文件/SSRF 元数据/SQLi 取数/"
+                          "JWT 爆破/命令执行/上传验证）")
+    ctl.add_argument("--exploit-cmd", metavar="CMD",
+                     help="命令注入确认后执行的验证命令（默认 id）")
+    ctl.add_argument("--jwt-wordlist", metavar="FILE",
+                     help="JWT HS256 爆破字典（默认内置常用密钥表）")
+    ctl.add_argument("--dump-limit", type=int, metavar="N",
+                     help="SQLi 取数行数上限（默认 20）")
+    ctl.add_argument("--upload-probe-only", action="store_true",
+                     help="上传模块只识别表单能力，不写入任何文件")
+    ctl.add_argument("--gen-payload", metavar="KIND", choices=[
+        "java", "php", "python", "dotnet", "gopher-redis", "gopher-cron"],
+        help="只生成利用载荷（不扫描）: java/php/python/dotnet/"
+             "gopher-redis/gopher-cron")
+    ctl.add_argument("--gen-cmd", default="id", metavar="CMD",
+                     help="载荷中要执行的命令（默认 id）")
+    ctl.add_argument("--gen-chain", metavar="CHAIN",
+                     help="ysoserial/phpggc 链名，如 CommonsCollections6 / ThinkPHP/RCE1")
+    ctl.add_argument("--gen-host", metavar="HOST",
+                     help="gopher 载荷的目标主机（默认 127.0.0.1）")
+    ctl.add_argument("--gen-port", type=int, default=6379,
+                     help="gopher 载荷的目标端口（默认 6379）")
 
     misc = p.add_argument_group("运行模式")
     misc.add_argument("--config", metavar="FILE", help="从 scanner.cfg 读取默认参数")
@@ -137,6 +163,11 @@ def build_config(args, target: str) -> ScanConfig:
     ov("poc_tags", args.poc_tags); ov("poc_severity", args.poc_severity)
     ov("json_out", args.output); ov("html_out", args.html); ov("md_out", args.md)
     ov("csv_out", args.csv); ov("log_out", args.log)
+    ov("exploit_cmd", args.exploit_cmd); ov("jwt_wordlist", args.jwt_wordlist)
+    ov("dump_limit", args.dump_limit)
+
+    if args.upload_probe_only: cfg.upload_probe_only = True
+    if args.exploit is False:  cfg.exploit = False
 
     if args.random_agent: cfg.random_agent = True
     if args.verify_ssl:   cfg.verify_ssl = True
@@ -212,7 +243,6 @@ def run_single(args):
     log("INFO", f"目标: {Colors.CYAN}{Colors.BOLD}{target}{Colors.RESET}")
     log("INFO", f"线程: {cfg.threads} | 超时: {cfg.timeout}s | 代理: {cfg.proxy or '无'} "
                 f"| 模式: {'被动' if cfg.passive else '主动'}")
-    from core.engine import run_scan, total_checks
     log("INFO", f"作用域: {', '.join(cfg.scope) or cfg.host()} | canary: {cfg.canary}")
     log("INFO", f"内置检测规则/签名: {Colors.BOLD}{total_checks(cfg)}+{Colors.RESET} 条"
                 f"（模板 + 敏感路径 + 指纹 + 载荷 + 端口 + 字典 + PoC）")
@@ -255,6 +285,26 @@ def run_targets_file(args):
 
 def main():
     args = parse_args()
+
+    if getattr(args, "gen_payload", None):
+        from modules.payloads import generate, JAVA_CHAINS, PHP_CHAINS
+        kind = args.gen_payload
+        chain = args.gen_chain
+        if not chain:
+            chain = "CommonsCollections6" if kind.lower() in ("java", "ysoserial") \
+                else "ThinkPHP/RCE1"
+        print(f"[*] 类型: {kind} | 链: {chain} | 命令: {args.gen_cmd}")
+        print("[*] Java 可用链: " + ", ".join(JAVA_CHAINS))
+        print("[*] PHP 可用链 : " + ", ".join(PHP_CHAINS))
+        print("-" * 60)
+        try:
+            print(generate(kind, args.gen_cmd, chain=chain,
+                           host=getattr(args, "gen_host", None) or "127.0.0.1",
+                           port=getattr(args, "gen_port", 6379)))
+        except ValueError as e:
+            print(f"[!] {e}")
+            sys.exit(1)
+        return
 
     if args.list_pocs:
         from modules.poc import list_pocs

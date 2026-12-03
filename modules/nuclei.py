@@ -28,11 +28,16 @@ class TemplateScanner(BaseScanner):
         if not templates:
             log("INFO", "模板库为空，跳过模板扫描")
             return
+        self.calibrate_soft404()   # 供引擎识别捕获式站点，抑制状态码类误报
         log("INFO", f"模板扫描：加载 {len(templates)} 个模板"
                     f"（{count_checks(templates)} 个检测点），并发执行...")
         runner = TemplateRunner(self, templates)
         hits = self.map(runner.run_template, templates)
         total = sum(len(h) for h in hits if h)
+        weak = getattr(runner, "weak_skipped", 0)
+        if weak:
+            log("WARN", f"  已忽略 {weak} 个「仅状态码」匹配"
+                        "（疑似捕获式站点/软 404）")
         if total:
             log("INFO", f"  模板命中 {total} 项")
         else:

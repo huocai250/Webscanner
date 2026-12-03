@@ -1,5 +1,126 @@
 # 更新日志
 
+## v12.2.0 (feature)
+
+**恢复利用级能力**：取消 v1~v12.1 的「只检测不利用」限制，扫描器默认把攻击链走完并取回证据。
+新增 --no-exploit 一键退回纯检测口径（配置键 xploit，默认 True）。
+
+### 🆕 新增利用能力
+
+- **XXE**（modules/xxe.py 重写）：外部实体读 /etc/passwd、/etc/hosts、win.ini、
+  system32\\drivers\\etc\\hosts；php://filter/convert.base64-encode 取源码；
+  --canary 可用时发 OOB DTD 回连。
+- **SSRF**（modules/ssrf.py 重写）：AWS 实例元数据/IAM 凭据、GCP、Azure、阿里云
+  100.100.100.200、腾讯云、ile:// 读文件；内网 10 端口探测 + banner 识别；
+  gopher:// 打内网 Redis（INFO 回显判定 CRITICAL）。
+- **SQLi**（modules/sqli.py）：UNION 列数探测 → 标记定位回显列 → 取
+  ersion()/database()/user() → information_schema 枚举库表（--dump-limit）。
+- **JWT**（modules/jwt_check.py 重写）：40 条内置弱密钥 + --jwt-wordlist 爆破；
+  破解后重签提权/延期 token，在「未认证返回 401/403」的端点上重放验证；
+  lg=none 无签名伪造验证。
+- **命令执行**（modules/lfi.py）：标记包裹执行 --exploit-cmd（默认 id）并抓真实回显；
+  无回显时 sleep/ping -n 时延盲注。
+- **文件上传**（modules/upload.py 新增）：8 种扩展名变体（.php/.php.jpg/.phtml/.pHp/
+  .php5/.php./.jsp/.htaccess）上传后回读验证，命中标记 → CRITICAL。
+- **载荷生成**（modules/payloads.py 新增）：--gen-payload java|php|python|dotnet|gopher-redis|gopher-cron。
+- **Log4Shell**（modules/log4shell.py）：占位 canary 不再跳过，ndi 等变形载荷照样注入，
+  占位域下报 INFO、可回连时 MEDIUM。
+
+### 🆕 新增 CLI
+
+--no-exploit --exploit-cmd --jwt-wordlist --dump-limit --upload-probe-only
+--gen-payload --gen-cmd --gen-chain --gen-host --gen-port
+
+### 🔧 修复（实测暴露的问题）
+
+- jwt_check.verify_hs 原先重编码 header/payload 再比对，任何 token 都验不过 → 改用原始
+  segment 字节 + hmac.compare_digest。
+- JWT 重放误判：/login 的 Set-Cookie 会留在 session jar 里，受保护端点直接 200，
+  导致「伪造 token 被接受」永远为假（或相反）。改用无 Cookie 的独立 session 判定。
+- lfi._exec_cmd 把「payload 回显」当成命令输出（假阳性）→ 过滤 out == cmd 与含 cho 的输出。
+- 上传同一 shell 被 8 个变体重复上报 → 去掉 tag、走主键去重、4xx 直接跳过。
+- 模板/上传模块的重复 LOW（发现文件上传表单 每页一条）→ 按字段名 tag 去重。
+- --no-exploit 下命令注入降级为 HIGH/疑似，不再冒充「已 RCE」。
+
+### 📦 其他
+
+- modules/__init__.py / core/engine.py：模块数 63 → 64（新增 UploadScanner）。
+- core/version.py、pyproject.toml：版本 12.2.0。
+- 测试：新增 7 个（JWT sign/verify/crack/forge_none、载荷生成、XXE 构建器、SSRF 元数据表、
+  SQLi UNION payload、上传表单解析、exploit 默认值），总计 57 passed。
+- 本地靶机实测（8903 fixture）：JWT 破解 + 伪造被接受、UNION 取库表、XXE 读 /etc/passwd、
+  SSRF 五类元数据 + 内网端口 + gopher Redis、命令执行回显、上传 WebShell 全部命中；
+  --no-exploit 复跑全部利用动作消失。
+
+## v12.1.0 (fix)
+
+全面修复准确性与跨平台问题，无新增检测能力、无破坏性变更（配置键、CLI
+参数、报告格式保持兼容；`risk_score` 数值标定有变化，见下）。
+
+### 🐛 误报治理（本地靶机回归：34 → 27 findings，高危以上全部为真实问题）
+- 敏感路径暴露只认 200 → 现在 401/403 也算暴露面（降一级、标「疑似」）。
+- 暴露判定补齐内容签名：`.pgpass` 的 `":"` 签名被响应头 `Content-Type:` 命中，
+  任何页面都报暴露 → 签名只匹配正文，并改为正则签名。
+- `modules/sensitive.py` 的 13 个暴露文件要求文件内容签名（`.git/HEAD` 必须有
+  `ref:`、`backup.sql` 必须有 `INSERT INTO` 等），不再「200 即 CRITICAL」；
+  首页密钥类证据全部脱敏。
+- 捕获式站点（任意路径都返回同一页面）防护：模板引擎与 PoC 引擎在响应与软 404
+  样本一致时，忽略「仅状态码/长度/头存在」的弱匹配（原来 8600 个模板全命中）。
+- `spring-actuator-heapdump` 模板第二 matcher 只是「Content-Type 存在」→ 改为
+  要求下载头里出现 `heapdump` 文件名。
+- 模板 word 匹配会剔除「请求自身 URL/路径」的回显，避免 `/swagger.json` 因路径
+  回显而命中 swagger 模板。
+- `/actuator/shutdown` 等无签名调试端点改为要求 JSON 错误体特征，避免兜底页误报。
+- 点击劫持判定去重（headers/csp/misconfig 三处重复 → 只保留 headers）；
+  Cookie 安全改为解析全部 `Set-Cookie`（原先只看合并后的最后一条）。
+- CORS：修复 `acao == origin` 分支提前 return 导致 `null` 源分支永不执行；
+  `cors` 与 `corsadvanced` 改为收集全部探测 origin 后取最高等级。
+- CSRF 只在表单字段名里找 token（原来搜整页文本，出现 "token" 字样即认为有防护）。
+- HPP 语义修正：拼接/取首/取尾分别给出 LOW/INFO 结论（原来算了不用）。
+- `in_scope()` 严格锁定目标主机（默认 scope 不再放行 `*.example.com`）。
+
+### 🎯 风险评分标定
+- 权重 40/20/8/2/0 → 25/12/4/1/0；按类别封顶 30 分、配置类 INFO 只记 0.25 折、
+  「疑似」乘 0.5、`tag` 级去重。同一份本地靶机结果由 100（严重）降到 54（严重，
+  但 HIGH 数量从 5 降到 3 且均为真实问题）。
+
+### 🔌 PoC / 模板引擎
+- 非 POST 请求不再全部降级为 GET（PUT/PATCH/DELETE/HEAD/OPTIONS 按模板声明的
+  方法发送，body 只给 POST/PUT/PATCH）。
+- 模板支持自动识别：`race`/`code`/`javascript`/`tcp` 等类型标记为不支持并跳过，
+  日志显示「可执行/总数」。
+- cookie 复用改用线程局部 Session（原先共享 `self.s.session`，并发下互相清空
+  Cookie，存在串号风险）。
+
+### 🪟 跨平台
+- Windows 控制台：启动时强制 UTF-8 输出（GBK 下中文/图标会 `UnicodeEncodeError`
+  直接崩溃），并尝试开启 ANSI 颜色；输出层统一走 `emit()`，管道断开不再抛栈。
+- 端口/子域探测改用 `getaddrinfo`（IPv4/IPv6 双栈），不再只有 `gethostbyname`。
+- 子域枚举增加泛解析（wildcard DNS）识别，避免整段误报。
+- 新增 `.gitignore`（`__pycache__`、报告产物、IDE/OS 文件）。
+
+### 🔐 Web UI
+- `/report/<sid>` 校验 sid 格式（原来可路径穿越读任意文件）；可选
+  `WVS_TOKEN` 鉴权（`X-Auth-Token` 头或 `?token=`）。
+- `SCANS` 增加 TTL 与数量上限，扫描结束 1 小时后回收（原先进程内永久增长）；
+  上传参数加 `_to_int/_to_float` 与上下限钳制。
+
+### 🧹 其他
+- 版本号统一到 `core/version.py`（CLI `--version`、报告 meta、HTML 标题、
+  pyproject 一致），修掉报告里写死的 "v4.0"。
+- `--config` 支持全部 30 个配置键（原先只有 17 个，`poc_*`/`scope` 写了没生效），
+  非法值给出明确中文错误。
+- 批量扫描配置改 `deepcopy`，避免多目标共享 `skip`/`headers` 引用。
+- Log4Shell 在 canary 仍是占位域（`*.example`）时跳过并提示，不再无条件发 INFO。
+
+### ✅ 回归
+- 单元测试 44 → 50（新增：版本号一致性、canary 可用性、模板支持性、
+  tag 级去重、配置类降权、多 Set-Cookie 解析、作用域严格锁定）。
+- 本地靶机（Windows 11 / Python 3.14）fast 与全量扫描、GBK 控制台、批量模式、
+  配置文件模式、四种报告格式均验证通过。
+
+---
+
 ## v12.0.1 (fix)
 
 ### 🐛 修复

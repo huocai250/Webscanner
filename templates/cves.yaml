@@ -28,8 +28,12 @@ requests:
     matchers:
       - type: status
         status: [200]
-      - type: header
-        headers: ["Content-Type"]
+      # 仅判 Content-Type 存在等于没有校验（任何响应都有），
+      # 必须要求下载头里出现 heapdump 文件名
+      - type: word
+        part: header
+        case-insensitive: true
+        words: ["heapdump"]
 ---
 id: druid-monitor
 info:

@@ -26,7 +26,7 @@ from modules import (
     LDAPInjectionScanner, XPathInjectionScanner, XSSScanner, SSIScanner,
     ProtoPollutionScanner, ELInjectionScanner, LFIScanner, PHPWrapperScanner,
     PathTraversalScanner, XXEScanner, SSRFScanner, Log4ShellScanner,
-    SubdomainScanner, PortScanner, DirBuster,
+    SubdomainScanner, PortScanner, DirBuster, UploadScanner,
 )
 
 # 扫描执行顺序（爬虫/指纹先行；被动检测居中；主动注入模块在后）
@@ -48,6 +48,7 @@ PLAN = [
     NoSQLiScanner, LDAPInjectionScanner, XPathInjectionScanner, XSSScanner,
     SSIScanner, ELInjectionScanner, ProtoPollutionScanner, LFIScanner,
     PHPWrapperScanner, PathTraversalScanner, XXEScanner, SSRFScanner, Log4ShellScanner,
+    UploadScanner,
     # PoC 自动化验证（v12）
     PoCScanner,
     # 重型主动扫描
@@ -62,7 +63,7 @@ DISPLAY = {
     "domxss": "DOM XSS分析", "misconfig": "配置错误", "frontend": "前端安全",
     "wellknown": "robots/well-known", "takeover": "子域名接管", "apidocs": "API文档发现",
     "websocket": "WebSocket检测", "sourcecode": "源码泄露", "debugendp": "调试端点",
-    "deserial": "反序列化指示", "sensitivecache": "敏感页缓存", "templates": "模板签名库",
+    "deserial": "反序列化指示", "upload": "文件上传/WebShell", "sensitivecache": "敏感页缓存", "templates": "模板签名库",
     "methods": "HTTP方法", "verbtamper": "动词篡改/WebDAV", "graphql": "GraphQL",
     "graphqldeep": "GraphQL深度", "hostheader": "Host头注入", "jwt": "JWT安全",
     "jwtadv": "JWT高级分析", "cms": "CMS专项", "oauth": "OAuth配置", "cors": "CORS",

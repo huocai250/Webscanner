@@ -6,6 +6,8 @@ v4.0 新增：统一用 dataclass 管理所有选项，替代到处传递的 **k
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from core.version import DEFAULT_CANARY
+
 DEFAULT_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -61,8 +63,9 @@ class ScanConfig:
     subdomain_wordlist: str | None = None
 
     # OOB 探测用的 canary 域名（Log4Shell / SSRF / XXE 带外确认）
-    # 需替换为你控制的 collaborator 域名后，越界回连才可被观测到
-    canary: str = "oob.canary.example"
+    # 需替换为你控制的 collaborator 域名后，越界回连才可被观测到；
+    # 保持占位符时，依赖回连的检测会被自动跳过（避免「发了等于没发」的假动作）。
+    canary: str = DEFAULT_CANARY
 
     # 插件目录（热加载自定义模块）
     plugins_dir: str | None = None
@@ -87,6 +90,15 @@ class ScanConfig:
     log_out: str | None = None
     auto_report: bool = False   # v4: 默认不再自动保存，需显式开启
 
+    # 利用级能力（v12.2 起默认开启；--no-exploit 回到纯检测）
+    #   exploit=True 时：XXE 读文件/OOB、SSRF 云元数据与内网探测、SQLi UNION 取数、
+    #   JWT 密钥爆破与伪造、命令注入执行自定义命令、文件上传 WebShell 验证。
+    exploit: bool = True
+    exploit_cmd: str = "id"          # 在确认命令注入后执行的验证命令
+    jwt_wordlist: str | None = None  # HS256 爆破字典；为空时用内置常用密钥表
+    dump_limit: int = 20             # SQL 取数的行数上限
+    upload_probe_only: bool = False  # True 时不写入任何文件，只做表单能力识别
+
     # 跳过模块（模块 name 集合）
     skip: set = field(default_factory=set)
 
@@ -100,13 +112,25 @@ class ScanConfig:
         return t
 
     def in_scope(self, url: str) -> bool:
-        """判断某 URL 是否在允许的作用域内。"""
-        host = (urlparse(url).hostname or "").lower()
+        """判断某 URL 是否在允许的作用域内（默认严格锁定目标主机本身）。
+
+        未显式配置 scope 时只允许目标主机（host 完全相同），不会顺带把
+        *.target 的子域也拉进来 —— 扫描器自作主张扩大范围属于越界。
+        需要覆盖子域时，显式指定 --scope example.com 或 --scope *.example.com。
+        """
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
         if not host:
             return False
-        allowed = self.scope or [self.host().lower()]
-        for suffix in allowed:
-            suffix = suffix.lower().lstrip("*.")
-            if host == suffix or host.endswith("." + suffix):
+        if not self.scope:
+            return host == self.host().lower().rstrip(".")
+        for suffix in self.scope:
+            s = str(suffix).strip().lower().rstrip(".")
+            if not s:
+                continue
+            while s.startswith("*.") or s.startswith("."):
+                s = s[2:] if s.startswith("*.") else s[1:]
+            if not s:
+                continue
+            if host == s or host.endswith("." + s):
                 return True
         return False

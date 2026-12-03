@@ -1,12 +1,20 @@
 """
 敏感信息泄露检测模块
 Author: 火柴 | GitHub: huocai250
-v4.0: 暴露文件检测并发化，使用基线缓存
+
+v12.1 修复：
+  * 暴露文件必须命中「文件内容签名」才算暴露（原来任意 200 + 长度>10 就报
+    CRITICAL，捕获式站点会把 13 个文件全部误报）；
+  * 与软 404 样本一致的响应直接丢弃；
+  * 邮箱/手机/内网 IP/身份证/信用卡交给 modules/pii.py（脱敏输出），
+    这里只留真正的凭据类特征，避免首页误报；
+  * 证据脱敏，不再把密码原文写进报告。
 """
 import re
 from core.scanner import BaseScanner
 from core.colors import log
 
+# 仅保留「看到就等于泄露密钥」的特征；PII 类交给 pii 模块
 PATTERNS = {
     "AWS Access Key":      (r'AKIA[0-9A-Z]{16}',                            "CRITICAL"),
     "AWS Secret Key":      (r'(?i)aws[_\-\s]?secret[_\-\s]?key\s*[=:]\s*\S{20,}', "CRITICAL"),
@@ -19,11 +27,24 @@ PATTERNS = {
     "Stripe Key":          (r'sk_live_[0-9a-zA-Z]{24}',                    "CRITICAL"),
     "GitHub Token":        (r'ghp_[0-9A-Za-z]{36}',                        "CRITICAL"),
     "Slack Token":         (r'xox[baprs]-[0-9A-Za-z\-]{10,}',              "CRITICAL"),
-    "Email Address":       (r'[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}', "LOW"),
-    "Internal IP":         (r'\b(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)\b', "MEDIUM"),
-    "Phone (CN)":          (r'\b1[3-9]\d{9}\b',                            "LOW"),
-    "Chinese ID Card":     (r'\b\d{17}[\dXx]\b',                           "HIGH"),
-    "Credit Card":         (r'\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13})\b', "CRITICAL"),
+}
+
+# 每个暴露文件都要有「内容签名」：只看 HTTP 200 无法区分真实文件和站点的
+# 兜底页面（SPA/捕获式路由会对任意路径返回 200）。
+FILE_SIGS = {
+    ".git/HEAD":         (r"ref:",),
+    ".git/config":       (r"\[core\]", r"\[remote "),
+    ".env":              (r"(?m)^[A-Za-z_][A-Za-z0-9_]{2,}\s*=",),
+    ".env.local":        (r"(?m)^[A-Za-z_][A-Za-z0-9_]{2,}\s*=",),
+    "composer.json":     (r'"require"', r'"autoload"', r'"name"\s*:'),
+    "package.json":      (r'"name"\s*:', r'"dependencies"', r'"version"\s*:'),
+    ".DS_Store":         (r"Bud1",),
+    "phpinfo.php":       (r"PHP Version", r"phpinfo\(\)", r"PHP License"),
+    "web.config":        (r"<configuration", r"<system\.web"),
+    ".htpasswd":         (r"(?m)^[A-Za-z0-9_.\-]{1,64}:\$?[A-Za-z0-9./$]{6,}",),
+    "wp-config.php.bak": (r"DB_NAME", r"DB_PASSWORD", r"table_prefix"),
+    "backup.sql":        (r"INSERT INTO", r"CREATE TABLE", r"mysqldump", r"-- MySQL dump"),
+    "dump.sql":          (r"INSERT INTO", r"CREATE TABLE", r"mysqldump", r"-- MySQL dump"),
 }
 
 EXPOSED_FILES = [
@@ -43,6 +64,25 @@ EXPOSED_FILES = [
 ]
 
 
+def _mask(text: str, keep: int = 6) -> str:
+    """把命中片段脱敏后再写进报告（避免报告本身成为凭据泄露源）。"""
+    text = text or ""
+    if len(text) <= keep + 4:
+        return text[:2] + "***"
+    return f"{text[:keep]}…{text[-2:]}（{len(text)} 字符）"
+
+
+def _sig_hit(path: str, body: str) -> bool:
+    sigs = FILE_SIGS.get(path, ())
+    for sig in sigs:
+        try:
+            if re.search(sig, body):
+                return True
+        except re.error:
+            continue
+    return False
+
+
 class SensitiveInfoScanner(BaseScanner):
     name = "sensitive"
     passive = True
@@ -50,6 +90,7 @@ class SensitiveInfoScanner(BaseScanner):
     def run(self):
         log("INFO", "敏感信息泄露检测...")
         self._scan_page()
+        self.calibrate_soft404()
         self.map(self._check_file, EXPOSED_FILES)
 
     def _scan_page(self):
@@ -59,23 +100,29 @@ class SensitiveInfoScanner(BaseScanner):
         for name, (pattern, severity) in PATTERNS.items():
             matches = re.findall(pattern, r.text)
             if matches:
-                sample = str(matches[0])[:60]
+                sample = str(matches[0])
                 icon = "VULN" if severity in ["CRITICAL", "HIGH"] else "WARN"
                 log(icon, f"[敏感信息] {name} ({len(matches)} 处匹配)")
                 self.add("敏感信息泄露", severity,
                          f"源码/响应中发现 {name} ({len(matches)} 处)",
-                         sample, url=self.target)
+                         _mask(sample), url=self.target,
+                         tag=f"secret:{name}")
 
     def _check_file(self, entry):
         path, severity, desc = entry
         url = self.url(path)
         r = self.get(url, allow_redirects=False)
-        if r and r.status_code == 200 and len(r.text) > 10:
-            if path == ".git/HEAD" and "ref:" not in r.text:
-                return None
-            if path == ".env" and "=" not in r.text:
-                return None
-            log("VULN", f"[文件暴露] {path} → {desc}")
-            self.add("文件暴露", severity, desc, r.text[:100], url=url)
-            return url
-        return None
+        if r is None or r.status_code != 200:
+            return None
+        body = r.text or ""
+        if len(body) < 10:
+            return None
+        if not _sig_hit(path, body):
+            return None                  # 内容对不上：兜底页 / 软 404
+        if self.is_soft404(r):
+            return None
+        log("VULN", f"[文件暴露] {path} → {desc}")
+        self.add("文件暴露", severity, desc,
+                 evidence=_mask(body.strip()[:120], keep=40),
+                 url=url, tag=f"file:{path}")
+        return url

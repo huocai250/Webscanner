@@ -39,7 +39,8 @@ class HeaderPolicyScanner(BaseScanner):
                 missing.append((label, sev, desc))
         for label, sev, desc in missing:
             self.add("安全头缺失", sev, desc, evidence=f"缺少 {label}",
-                     url=self.target, confidence="确认")
+                     url=self.target, confidence="确认",
+                     tag=f"hdr:{label.lower()}")
         if missing:
             log("VULN", f"[头策略] 缺少 {len(missing)} 个隔离/策略头")
 
@@ -48,7 +49,8 @@ class HeaderPolicyScanner(BaseScanner):
            "cross-origin-embedder-policy" not in headers:
             self.add("安全头缺失", "INFO",
                      "已设置 COOP 但未设置 COEP，跨源隔离(crossOriginIsolated)不会生效",
-                     url=self.target, confidence="信息")
+                     url=self.target, confidence="信息",
+                     tag="hdr:cross-origin-embedder-policy")
 
         # 限流头存在性（信息级）——不主动打请求测试限流，只看是否声明
         has_rl = any(k in headers for k in

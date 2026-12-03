@@ -84,21 +84,30 @@ class DirBuster(BaseScanner):
     def _check(self, path):
         url = self.url(path)
         r = self.get(url, allow_redirects=False)
-        if not r or r.status_code not in (200, 301, 302, 401, 403):
-            return None
-        # 过滤软 404（相似度）
-        if r.status_code == 200 and self.is_soft404(r):
+        if not r:
             return None
 
-        is_high = any(h in path.lower() for h in HIGH_RISK_PATHS)
-        severity = "HIGH" if (r.status_code == 200 and is_high) else \
-                   "MEDIUM" if r.status_code == 200 else "LOW"
-
-        label = {200: "可访问", 301: "重定向", 302: "重定向",
-                 401: "需认证", 403: "禁止访问"}.get(r.status_code, str(r.status_code))
+        code = r.status_code
+        if code == 200:
+            if self.is_soft404(r):
+                return None
+            is_high = any(h in path.lower() for h in HIGH_RISK_PATHS)
+            severity = "HIGH" if is_high else "MEDIUM"
+            label, confidence = "可访问", "确认"
+        elif code in (301, 302, 307, 308):
+            severity, label, confidence = "LOW", "重定向", "疑似"
+        elif code in (401, 403):
+            # 路径真实存在，只是被访问控制挡住
+            severity, label, confidence = "LOW", "存在但受限", "确认"
+        elif code == 500:
+            # 500 常意味着「路径被应用处理了」，是弱存在信号
+            severity, label, confidence = "LOW", "500 异常", "疑似"
+        else:
+            return None
 
         icon = "VULN" if severity == "HIGH" else "WARN"
         color = Colors.RED if severity == "HIGH" else Colors.YELLOW
-        log(icon, f"[{r.status_code} {label}] {color}{url}{Colors.RESET}")
-        self.add("目录枚举", severity, f"[{r.status_code}] {label}: {path}", url=url)
+        log(icon, f"[{code} {label}] {color}{url}{Colors.RESET}")
+        self.add("目录枚举", severity, f"[{code}] {label}: {path}",
+                 url=url, confidence=confidence)
         return url

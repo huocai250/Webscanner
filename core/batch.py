@@ -22,9 +22,11 @@ def load_targets(path: str) -> list:
 
 
 def _cfg_for(base_cfg: ScanConfig, target: str) -> ScanConfig:
-    cfg = copy.copy(base_cfg)
+    # 深拷贝：浅拷贝会让各目标共享同一个 skip 集合/headers 字典，
+    # 任一目标扫描期间修改配置都会串到其它目标。
+    cfg = copy.deepcopy(base_cfg)
     cfg.target = target
-    # 作用域默认锁定各自目标主机
+    # 作用域默认锁定各自目标主机（空 scope 的语义即「只扫本目标」）
     if not base_cfg.scope:
         cfg.scope = []
     return cfg

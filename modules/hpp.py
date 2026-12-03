@@ -37,8 +37,8 @@ class HTTPParamPollutionScanner(BaseScanner):
         # 单值基线
         single = dict(params); single[pname] = va
         r1 = self.get(build_url(url, single))
-        if not r1:
-            return None
+        if not r1 or va not in (r1.text or ""):
+            return None          # 参数本身不参与输出，HPP 无从观测
         # 重复参数：手动拼接 query（build_url 会去重，故直接构造）
         base = build_url(url, {k: v for k, v in params.items() if k != pname})
         sep = "&" if "?" in base else "?"
@@ -48,19 +48,22 @@ class HTTPParamPollutionScanner(BaseScanner):
             return None
         body = r2.text
         has_a, has_b = va in body, vb in body
-        behavior = None
+
         if has_a and has_b:
-            behavior = "两值均被处理（可能拼接）"
+            behavior, severity, confidence = "两值均被处理（可能拼接）", "LOW", "疑似"
         elif has_b and not has_a:
-            behavior = "取最后一个值"
+            behavior, severity, confidence = "仅取最后一个值", "INFO", "信息"
         elif has_a and not has_b:
-            behavior = "取第一个值"
-        # 仅当重复参数导致与单值不同的可见行为时提示
-        if behavior and (has_a and has_b):
-            log("VULN", f"[HPP] 参数 {pname}：{behavior}")
-            self.add("配置错误", "LOW",
-                     f"参数 '{pname}' 存在 HTTP 参数污染迹象（{behavior}），"
-                     "若前后端解析不一致可被用于绕过校验/WAF",
-                     evidence=f"dup {pname} @ {url}", url=url, confidence="信息")
-            return f"{pname}@{url}"
-        return None
+            behavior, severity, confidence = "仅取第一个值", "INFO", "信息"
+        else:
+            return None
+
+        log("VULN" if severity == "LOW" else "INFO",
+            f"[HPP] 参数 {pname}：{behavior}")
+        self.add("配置错误", severity,
+                 f"参数 '{pname}' 重复传参时{behavior}；"
+                 "若前后端解析规则不一致，可用于绕过校验/WAF",
+                 evidence=f"dup {pname} @ {url}",
+                 url=url, confidence=confidence,
+                 tag=f"hpp:{url}:{pname}")
+        return f"{pname}@{url}"

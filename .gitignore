@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 扫描产物（报告/日志）
+report.html
+report.json
+report.md
+report.csv
+out*.json
+*.log
+webui_reports/
+
+# 编辑器/系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

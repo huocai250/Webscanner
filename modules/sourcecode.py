@@ -58,7 +58,10 @@ class DebugEndpointScanner(BaseScanner):
         ("/rails/info/properties", ["Rails version", "Ruby version"], "MEDIUM"),
         ("/rails/info/routes", ["Helper", "HTTP Verb"], "MEDIUM"),
         ("/__clockwork/app", ["clockwork"], "MEDIUM"),
-        ("/actuator/shutdown", [], "CRITICAL"),  # 存在即危险（POST 才生效，这里仅探测）
+        # 只探测不触发：Spring Actuator 对 GET 返回 405 + JSON 错误体，
+        # 因此要求出现 JSON 错误字段或 Allow 头，避免兜底页误报。
+        ("/actuator/shutdown", ["\"status\"", "\"message\"", "\"timestamp\"",
+                                "\"error\"", "\"path\""], "CRITICAL"),
     ]
 
     def run(self):
@@ -71,15 +74,13 @@ class DebugEndpointScanner(BaseScanner):
         if not r or r.status_code not in (200, 405):
             return None
         body = r.text or ""
-        if signs:
-            if not any(s in body for s in signs):
-                return None
-        else:
-            # 无签名项（如 /actuator/shutdown）：200 或 405 都视为端点存在
-            if r.status_code not in (200, 405):
-                return None
+        if signs and not any(s in body for s in signs):
+            return None
+        if not signs and "Allow" not in r.headers:
+            return None
         log("VULN", f"[调试端点] {path}")
         self.add("配置错误", sev,
                  f"调试/诊断端点暴露: {path}（可能泄露内部信息或提供危险操作）",
-                 evidence=f"HTTP {r.status_code} @ {path}", url=r.url, confidence="疑似")
+                 evidence=f"HTTP {r.status_code} @ {path}", url=r.url,
+                 confidence="疑似", tag=f"debug:{path}")
         return path

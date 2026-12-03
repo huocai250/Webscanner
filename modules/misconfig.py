@@ -3,10 +3,12 @@
 Author: 火柴 | GitHub: huocai250
 
 检测常见的配置类问题：
-  - 点击劫持（缺少 X-Frame-Options / CSP frame-ancestors）
   - 目录列表（Index of /）
   - 调试模式开启（Django/Flask/Werkzeug/Laravel/Symfony 调试页、堆栈跟踪）
   - 详细错误信息泄露（异常堆栈、框架报错、路径泄露）
+
+v12.1：点击劫持判定移交 headers 模块（缺 XFO）与 csp 模块（缺 frame-ancestors），
+       此处不再重复上报同一问题。
 """
 import re
 from core.scanner import BaseScanner
@@ -20,7 +22,8 @@ DEBUG_SIGNS = [
     (r"Symfony\\Component", "Symfony 异常"),
     (r"<title>.*(Exception|Error).*</title>", "框架异常页"),
     (r"java\.lang\.[A-Za-z]+Exception", "Java 异常堆栈"),
-    (r"org\.springframework", "Spring 异常堆栈"),
+    # 只认异常堆栈，避免把静态资源路径 /js/org.springframework.js 当成报错页
+    (r"org\.springframework\.[A-Za-z.]*(Exception|Error)\b", "Spring 异常堆栈"),
     (r"Warning: .* on line \d+", "PHP 警告/路径泄露"),
     (r"Fatal error: .* in .* on line \d+", "PHP 致命错误/路径泄露"),
     (r"ORA-\d{5}", "Oracle 数据库错误"),
@@ -41,20 +44,8 @@ class MisconfigScanner(BaseScanner):
         if not r:
             return
 
-        self._clickjacking(r)
         self._error_disclosure(r)
         self._dir_listing(r)
-
-    def _clickjacking(self, r):
-        headers = {k.lower(): v for k, v in r.headers.items()}
-        xfo = headers.get("x-frame-options", "")
-        csp = headers.get("content-security-policy", "")
-        framed = "frame-ancestors" in csp.lower()
-        if not xfo and not framed:
-            self.add("点击劫持", "MEDIUM",
-                     "缺少 X-Frame-Options 且 CSP 未设置 frame-ancestors，页面可被 iframe 嵌套（点击劫持）",
-                     url=self.target)
-            log("VULN", "[点击劫持] 页面无 frame 保护")
 
     def _error_disclosure(self, r):
         body = r.text or ""

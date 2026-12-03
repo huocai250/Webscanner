@@ -320,7 +320,9 @@ _CICD_CLOUD = [
     (".aws/config", "MEDIUM", ["[default]", "region ="]),
     (".boto", "MEDIUM", ["aws_access_key_id", "[Credentials]"]),
     (".s3cfg", "HIGH", ["access_key", "secret_key"]),
-    (".pgpass", "HIGH", [":"]),
+    # libpq 格式 host:port:database:user:password（原签名只有一个 ":"，
+    # 任何含冒号的页面都会命中，等于必然误报）
+    (".pgpass", "HIGH", [r"re:^[^:\s<]{1,64}:[^:\s<]{0,16}:[^:\s<]{0,64}:[^:\s<]{0,64}:"]),
     (".my.cnf", "HIGH", ["[client]", "password"]),
     (".netrc", "HIGH", ["machine", "login", "password"]),
     ("id_ed25519", "CRITICAL", ["PRIVATE KEY"]),

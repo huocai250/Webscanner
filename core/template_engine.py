@@ -26,6 +26,22 @@ SEV_MAP = {
     "high": "HIGH", "critical": "CRITICAL",
 }
 
+# 只判断「请求成功」而不看内容的 matcher 类型：
+# status/size 恒弱；header 若只写了 headers 名单（仅判存在）也算弱。
+_WEAK_TYPES = ("status", "size")
+
+
+def _is_weak_matchers(matchers) -> bool:
+    """一组 matcher 是否无法区分内容（在捕获式站点上必然全中）。"""
+    for m in matchers:
+        mtype = str(m.get("type", "status")).lower()
+        if mtype == "header" and not (m.get("values") or m.get("value")):
+            continue
+        if mtype in _WEAK_TYPES:
+            continue
+        return False        # 有 word/regex/dsl 等真实内容校验
+    return True
+
 
 def load_templates(dirs) -> list:
     """加载目录（可多个）下所有 .yaml/.yml/.json 模板，返回模板 dict 列表。"""
@@ -115,7 +131,7 @@ class TemplateRunner:
                     r = self.s.probe_get(url)   # 幂等 GET 走共享缓存，去重
                 if r is None:
                     continue
-                if self._eval(matchers, cond, r):
+                if self._eval(matchers, cond, r, url=url, path=p):
                     self.s.add(category, sev,
                                f"[模板:{tpl.get('id')}] {name}",
                                evidence=f"{method} {url} -> {r.status_code}",
@@ -125,13 +141,24 @@ class TemplateRunner:
                     break   # 该模板命中一次即可
         return hits
 
-    def _eval(self, matchers, cond, resp) -> bool:
+    def _eval(self, matchers, cond, resp, url=None, path=None) -> bool:
         if not matchers:
             return False
-        results = [self._match(m, resp) for m in matchers]
+        # 捕获式站点（任意路径都返回同一个 200 页）上，只判状态码/长度/头是否存在
+        # 的模板会全部命中 —— 与软 404 样本一致时直接判为不命中。
+        if self._soft404(resp) and _is_weak_matchers(matchers):
+            self.weak_skipped = getattr(self, "weak_skipped", 0) + 1
+            return False
+        results = [self._match(m, resp, url=url, path=path) for m in matchers]
         return all(results) if cond == "and" else any(results)
 
-    def _match(self, m, resp) -> bool:
+    def _soft404(self, resp):
+        try:
+            return bool(self.s.is_soft404(resp))
+        except Exception:
+            return False
+
+    def _match(self, m, resp, url=None, path=None) -> bool:
         mtype = m.get("type")
         part = m.get("part", "body")
         neg = bool(m.get("negative", False))
@@ -139,6 +166,12 @@ class TemplateRunner:
         header_blob = "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
         hay = {"body": body, "header": header_blob,
                "all": body + "\n" + header_blob}.get(part, body)
+        # 去掉「请求自身的 URL/路径」：很多站点会把路径回显到页面里，
+        # 会让 words: ["swagger"] 这类模板只因 /swagger.json 回显而命中。
+        for echo in (url, path):
+            if echo and len(echo) > 3:
+                hay = hay.replace(echo, " ")
+                hay = hay.replace(echo.lstrip("/"), " ")
         ci = bool(m.get("case-insensitive", False))
 
         ok = False

@@ -44,6 +44,16 @@ def build_session(cfg: ScanConfig) -> requests.Session:
     return session
 
 
+def _copy_session_state(src: requests.Session, dst: requests.Session) -> None:
+    """把主会话的 header/cookie 复制到线程会话（复制而非共享 jar）。"""
+    try:
+        dst.headers.update(src.headers)
+        for c in src.cookies:
+            dst.cookies.set(c.name, c.value, domain=c.domain, path=c.path)
+    except Exception:
+        pass
+
+
 class ScanContext:
     """在所有模块间共享的运行时上下文。"""
 
@@ -77,6 +87,27 @@ class ScanContext:
         self.soft404 = None
         self._soft404_state = "pending"   # pending -> done
         self._soft404_lock = threading.Lock()
+
+        # 每线程独立会话（cookie 隔离）：PoC 引擎并发执行模板时，
+        # 共享 Session 会让一个模板的 Set-Cookie 串到另一个模板的请求里。
+        self._tls = threading.local()
+
+    # ---- 会话 --------------------------------------------------------
+    def thread_session(self) -> requests.Session:
+        """返回当前线程独占的 requests.Session。
+
+        首次调用时从主会话继承 headers/cookies/代理配置，之后互不干扰。
+        """
+        local = getattr(self, "_tls", None)
+        if local is None:
+            local = threading.local()
+            self._tls = local
+        sess = getattr(local, "session", None)
+        if sess is None:
+            sess = build_session(self.config)
+            _copy_session_state(self.session, sess)
+            local.session = sess
+        return sess
 
     def add_fingerprint(self, name: str, category: str, version: str = ""):
         key = (name, category)
@@ -145,7 +176,7 @@ class BaseScanner:
         for i in range(attempts):
             self.ctx.limiter.wait()
             try:
-                resp = self.session.request(method, url, **kwargs)
+                resp = self.thread_session().request(method, url, **kwargs)
                 self.result.incr_requests()
                 polite_delay(self.config.delay, self.config.jitter)
                 return resp
@@ -165,6 +196,18 @@ class BaseScanner:
 
     def post(self, url: str, data=None, json=None, **kwargs) -> Optional[requests.Response]:
         return self.request("POST", url, data=data, json=json, **kwargs)
+
+    def request_method(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
+        """任意 HTTP 方法（PUT/PATCH/DELETE/HEAD/OPTIONS 等）的统一入口。
+
+        PoC 引擎用它派发模板请求；旧代码只对 POST 走 data、其余方法
+        一律 GET，会把 PUT/PATCH/DELETE 模板全部降级成 GET。
+        """
+        return self.request((method or "GET").upper(), url, **kwargs)
+
+    def thread_session(self) -> requests.Session:
+        """当前线程的独立会话（见 ScanContext.thread_session）。"""
+        return self.ctx.thread_session()
 
     # ---- 助手 --------------------------------------------------------
     def url(self, path: str) -> str:
@@ -247,8 +290,10 @@ class BaseScanner:
                     results.append(res)
         return results
 
-    def add(self, category, severity, detail, evidence="", url="", confidence="确认"):
-        return self.result.add(category, severity, detail, evidence, url, confidence)
+    def add(self, category, severity, detail, evidence="", url="", confidence="确认",
+            tag=None):
+        return self.result.add(category, severity, detail, evidence, url,
+                               confidence, tag)
 
     def injection_targets(self, common_params: list = None) -> list:
         """

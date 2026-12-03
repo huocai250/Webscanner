@@ -27,6 +27,14 @@ EXTRA = {
 MAX_JS = 25
 
 
+def _mask(s: str) -> str:
+    """密钥证据脱敏：保留头尾便于人工确认，中间打码。"""
+    s = (s or "")[:40]
+    if len(s) > 12:
+        return s[:6] + "…" + s[-4:]
+    return s
+
+
 class JSSecretScanner(BaseScanner):
     name = "jssecrets"
     passive = True
@@ -56,18 +64,17 @@ class JSSecretScanner(BaseScanner):
         if not r or not r.text:
             return None
         body = r.text
-        # 1) 密钥检索
+        # 1) 密钥检索（PATTERNS 已是纯凭据类，无需再排除 PII）
         allpat = {**PATTERNS, **EXTRA}
         for name, (pat, sev) in allpat.items():
-            if name in ("Email Address", "Internal IP", "Phone (CN)"):
-                continue  # JS 里这些噪音大，跳过
             m = re.search(pat, body)
             if m:
-                snippet = m.group(0)[:40]
                 log("VULN", f"[JS密钥] {name} @ {url}")
                 self.add("敏感信息泄露", sev,
                          f"JS 文件中疑似硬编码 {name}",
-                         evidence=f"{snippet}… @ {url}", url=url, confidence="疑似")
+                         evidence=f"{_mask(m.group(0))} @ {url}",
+                         url=url, confidence="疑似",
+                         tag=f"jssecret:{name}")
         # 2) 端点提取（信息级）
         endpoints = set()
         for m in ENDPOINT_RE.finditer(body):

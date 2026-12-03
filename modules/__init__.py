@@ -51,6 +51,7 @@ from modules.traversal      import PathTraversalScanner
 from modules.xxe            import XXEScanner
 from modules.ssrf           import SSRFScanner
 from modules.log4shell      import Log4ShellScanner
+from modules.upload         import UploadScanner
 from modules.subdomain      import SubdomainScanner
 from modules.ports          import PortScanner
 from modules.dirbust        import DirBuster
@@ -72,6 +73,7 @@ __all__ = [
     "OAuthScanner", "SQLiScanner", "NoSQLiScanner", "LDAPInjectionScanner",
     "XPathInjectionScanner", "XSSScanner", "SSIScanner", "ProtoPollutionScanner",
     "ELInjectionScanner", "LFIScanner", "PHPWrapperScanner", "PathTraversalScanner",
-    "XXEScanner", "SSRFScanner", "Log4ShellScanner", "SubdomainScanner",
+    "XXEScanner", "SSRFScanner", "Log4ShellScanner", "UploadScanner",
+    "SubdomainScanner",
     "PortScanner", "DirBuster",
 ]

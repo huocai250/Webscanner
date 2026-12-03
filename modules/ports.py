@@ -79,55 +79,133 @@ PORTS = {
 }
 
 
+# 高危服务端口：开放本身值得人工确认（但不等于「未授权」）
+HIGH_RISK_PORTS = {
+    23, 135, 139, 445, 873, 111, 1433, 2049, 2181, 2375, 2379, 3306, 3389,
+    5432, 5601, 5900, 5984, 6379, 7001, 8161, 8500, 8888, 9200, 9300,
+    11211, 15672, 27017, 27018, 50000, 50070,
+}
+
+# 可「带内验证」的未授权服务：(探测路径, 正文签名, 说明, 等级)
+UNAUTH_RULES = {
+    9200: ("/", ("cluster_name", "You Know, for Search"),
+           "Elasticsearch 未授权访问（可读取集群信息）", "CRITICAL"),
+    2375: ("/version", ("ApiVersion", "\"Version\""),
+           "Docker Remote API 未授权访问", "CRITICAL"),
+    2379: ("/version", ("etcdserver", "etcd cluster"),
+           "etcd 未授权访问（K8s 凭据风险）", "HIGH"),
+    5601: ("/", ("kbn-name", "kibana"),
+           "Kibana 可未授权访问", "HIGH"),
+}
+
+
 class PortScanner(BaseScanner):
     name = "ports"
     passive = False   # 主动连接目标端口，非被动
 
     def run(self):
-        log("INFO", f"端口扫描 ({len(PORTS)} 个目标端口)...")
-        hostname = urlparse(self.target).hostname
-        try:
-            ip = socket.gethostbyname(hostname)
-        except Exception:
-            log("WARN", "无法解析主机，跳过端口扫描")
+        hostname = urlparse(self.target).hostname or ""
+        if not hostname:
+            log("WARN", "无法解析目标主机，跳过端口扫描")
             return
+        if not self.config.in_scope(self.target):
+            log("SKIP", "目标不在作用域内，跳过端口扫描")
+            return
+        log("INFO", f"端口扫描 ({len(PORTS)} 个目标端口)...")
 
         open_ports = []
-        workers = min(self.threads * 3, 100)
+        workers = max(1, min(self.threads * 2, 64))
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futures = {ex.submit(self._scan, ip, p): p for p in PORTS}
+            futures = {ex.submit(self._scan, hostname, p): p for p in PORTS}
             for fut in as_completed(futures):
                 port = futures[fut]
-                banner = fut.result()
+                try:
+                    banner = fut.result()
+                except Exception:
+                    banner = False
                 if banner is not False:
                     open_ports.append((port, banner))
 
         for port, banner in sorted(open_ports):
-            name, severity, desc = PORTS[port]
-            icon = "VULN" if severity in ("CRITICAL", "HIGH") else "OK"
-            extra = f" | Banner: {banner}" if banner else ""
-            log(icon, f"端口 {port}/{name} 开放 — {desc}{extra}")
-            self.add("端口扫描", severity,
-                     f"开放端口: {port}/{name} — {desc}",
-                     evidence=banner or "", url=f"{hostname}:{port}")
+            self._report(hostname, port, banner)
+        if not open_ports:
+            log("INFO", "  未发现开放端口")
+
+    def _report(self, host, port, banner):
+        name, table_sev, desc = PORTS[port]
+        severity = "INFO"
+        detail = f"开放端口: {port}/{name} — {desc}"
+        evidence = banner or ""
+
+        if port in HIGH_RISK_PORTS and table_sev in ("CRITICAL", "HIGH"):
+            # 端口开放只是「存在服务」，未做协议交互前不足以定级为高危
+            severity = "LOW"
+            detail = (f"高危服务端口开放: {port}/{name} — {desc}"
+                      "（仅探测到端口开放，需人工验证是否可未授权访问）")
+
+        rule = UNAUTH_RULES.get(port)
+        if rule:
+            path, signs, what, sev = rule
+            ok, body = self._probe_http(host, port, path, signs)
+            if ok:
+                severity = sev
+                detail = f"{what}（{port}/{name}）"
+                evidence = body[:160]
+
+        icon = "VULN" if severity in ("CRITICAL", "HIGH") else \
+               "WARN" if severity in ("MEDIUM", "LOW") else "OK"
+        extra = f" | Banner: {banner}" if banner else ""
+        log(icon, f"端口 {port}/{name} 开放 — {detail}{extra}")
+        self.add("端口扫描", severity, detail, evidence=evidence,
+                 url=f"{host}:{port}",
+                 confidence="确认" if severity in ("CRITICAL", "HIGH") else "疑似")
+
+    def _probe_http(self, host, port, path, signs):
+        """带内验证：确认该端口上确实是我们以为的服务（而非只看端口开着）。"""
+        for scheme in ("http", "https"):
+            url = f"{scheme}://{host}:{port}{path}"
+            r = self.get(url, timeout=min(self.timeout, 5.0),
+                         allow_redirects=False, verify=False)
+            if r is None:
+                continue
+            body = (r.text or "")[:2000]
+            if 200 <= r.status_code < 400 and any(s in body for s in signs):
+                return True, body
+        return False, ""
 
     def _scan(self, host, port):
         """返回 False=关闭；否则返回 banner 字符串（可能为空）。"""
+        timeout = min(max(self.timeout, 1.0), 3.0)
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(1.5)
-            if s.connect_ex((host, port)) != 0:
-                s.close()
+            info = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        except (socket.gaierror, OSError):
+            return False
+        if not info:
+            return False
+        family, socktype, proto, _canon, sockaddr = info[0]
+
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            sock.settimeout(timeout)
+            if sock.connect_ex(sockaddr) != 0:
                 return False
-            # 尝试抓取 banner
             banner = ""
             try:
-                s.settimeout(1.0)
-                data = s.recv(128)
-                banner = data.decode(errors="ignore").strip().replace("\r", " ").replace("\n", " ")[:80]
+                sock.settimeout(min(timeout, 1.0))
+                # 部分协议（SMTP/POP3/FTP/MySQL）需要客户端先发一行才吐 banner
+                sock.sendall(b"\r\n")
+                data = sock.recv(256)
+                banner = data.decode("utf-8", "ignore").strip()
+                banner = banner.replace("\r", " ").replace("\n", " ")[:80]
             except Exception:
                 pass
-            s.close()
             return banner
         except Exception:
             return False
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
