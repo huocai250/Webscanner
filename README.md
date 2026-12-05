@@ -1,4 +1,4 @@
-# WebVulnScanner v14.1.1
+# WebVulnScanner v14.3.0
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -7,6 +7,18 @@
 一句话：给它一个域名，它把**资产指纹 → 注入点 → 漏洞验证 → 利用取证 → 服务级利用 → 攻击链 → 整改建议**这一整条链走完，
 报告里的每条结论后面都有可复现的输出（`root:x:0:0:`、`version()=5.7.44`、`uid=0(root)`、shell 回显、拿到的会话凭据），
 而不是「疑似」两个字。
+
+---
+
+## ✨ v14.3 亮点
+
+| 能力 | 说明 |
+|---|---|
+| **只测中高危** | `--min-severity` 双管齐下：低于门槛的发现直接丢弃，上限低于门槛的模块整块不跑（`medium` 下省掉 info/版本/头策略/HPP 四类噪音）；GUI 有同名下拉 |
+| **报文可复现** | 每条漏洞自动附「请求行/头/body + 响应行/头/body」，终端一行摘要、Markdown/HTML 折叠展开、SARIF 带 `httpRequest`，默认脱敏 Cookie/Token |
+| **GUI 能导入** | 目标支持「粘贴多个 / 导入 txt / 导入 Burp 原始请求」，额外头与 Cookie 单列输入；多目标可开「并发扫描」（2–16 路，单目标仍按线程数爬取），结果合并后统一导出 |
+| **GUI 一屏看报文** | 双击结果：左「HTTP 请求」右「HTTP 响应」左右分栏同屏对照，可分别复制或一键复制完整详情 |
+| **GUI 选项可滚动** | 左侧选项区分组卡片 + 竖向滚动（鼠标滚轮/触控板），小屏也不再截断，开始/停止按钮固定在底部 |
 
 ---
 
@@ -67,6 +79,12 @@ python main.py https://example.com -y --poc-only
 
 # 纯检测口径（不发送任何利用请求）
 python main.py https://example.com -y --no-exploit
+
+# 只留中高危：低价值模块整块不跑，低等级发现直接丢弃
+python main.py https://example.com -y --min-severity high
+
+# 要低危/信息类（默认 medium，low 才会连 INFO 一起收）
+python main.py https://example.com -y --min-severity low
 
 # 批量目标
 python main.py -f targets.txt --concurrency 5 --html out.html
@@ -249,6 +267,7 @@ requests:
 | 爬虫 | `--no-crawl`、`--max-urls`、`--max-depth` |
 | 作用域 | `--scope`、`--passive` |
 | 利用 | `--no-exploit`、`--exploit-cmd`、`--jwt-wordlist`、`--dump-limit`、`--upload-probe-only` |
+| 报告门槛 | `--min-severity {low,medium,high,critical}`（默认 `medium`）、`--no-http-capture`（不挂报文） |
 | 服务级利用 | `--redis`、`--redis-webroot`、`--redis-ssh-key`、`--redis-cron`、`--mysql`、`--mysql-users`、`--mysql-passwords`、`--mysql-webroot`、`--jolokia-agent` |
 | PoC | `--poc`、`--poc-tags`、`--poc-severity`、`--poc-all`、`--poc-only`、`--pocs`、`--list-pocs` |
 | 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`--session-out`、`-q`、`--no-color` |

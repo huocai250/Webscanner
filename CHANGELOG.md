@@ -1,5 +1,87 @@
 # 更新日志
 
+## v14.3.0 (gui)
+
+**图形界面重构**：布局重排 + 多目标并发 + 报文双栏同屏 + 自绘控件，
+命令行与 Web UI 行为不变，全部向后兼容。
+
+### 🖥️ 布局重排
+- 主窗口改为四段式：深色标题条 → 摘要条（4px 风险色条）→ 主体 → 固定底栏
+- 左栏改为「卡片 + 可滚动区 + 固定操作区」：目标 / 鉴权信息 / 扫描强度 /
+  检测选项 / PoC 五张卡片，开始/停止与进度条不随滚动消失
+- 选项区支持滚轮（Windows `delta`、X11 `Button-4/5`），用 `winfo_containing`
+  判断指针位置，不抢右侧结果表/日志的滚动
+- 右侧「结果在上、日志在下」分栏，最小窗口 1180×780
+
+### 🔀 多目标并发
+- 新增「多目标并发扫描」开关 + 2-16 路数框（未勾选时置灰）
+- 实现：`ThreadPoolExecutor(thread_name_prefix="wvs-target")` 并发跑多个
+  目标，结果加锁合并（`ScanResult.merge`），停止信号逐目标生效
+- 单目标仍按「并发线程」内部并发，两种并发互不干扰；日志标注「并发 K 路」
+
+### 📨 报文一屏可见
+- 漏洞详情窗重写：顶部等级徽标 + 分类/置信度/URL/描述/证据，
+  中部左右分栏「HTTP 请求 | HTTP 响应」（可拖动分隔条），
+  底部「复制请求 / 复制响应 / 复制全部 / 关闭」
+- 请求/响应各带纵横滚动条，首行加粗、头部字段着色；900×520 下两栏仍等宽
+- 报文内容仍来自 `core/evidence.py`，Cookie/Token 已脱敏
+
+### 🎨 视觉与控件
+- 新增配色与样式表：卡片白底 1px 描边、主色 `#2f6fdb`、
+  按钮 Primary/Danger/Ghost 三态、表格行高 26px 斑马纹、进度条 10px
+- 勾选框改为自绘 `Toggle`（Canvas 圆角方块 + 白勾）：Tk 9 的 clam 主题会把
+  指示器画成「叉」，自绘后 Windows/Linux/macOS 表现一致，支持悬停/焦点/空格键
+
+### 🐞 修复
+- **多目标并发时日志死锁**：子线程原先直接 `root.after` 触碰 Tk，两线程同时
+  打印会互等；改为线程安全队列 + 主线程 40ms 泵（`_pump_ui`），
+  `_TextStream` 加锁防串行
+- **导出栏跑到页面中间**：`_build_footer` 仍用 `grid(row=2)`，与主体同格被覆盖；
+  改为 row=3 分隔线 + row=4 页脚
+- **勾选框显示为叉**：见上，自绘 `Toggle` 替代 `ttk.Checkbutton`
+- **线程数兜底**：`core/scanner.py` 增加 `MAX_THREADS = 256`，
+  配置/CLI/分布式传入 `0`、负数或超大值时统一收敛，避免 `ThreadPoolExecutor` 抛错
+
+### ✅ 验证
+- `pytest -q` 94 passed；`pyflakes` / `compileall` 全绿
+- 布局审计：1180×780 与 1500×900 下 `overflow=0`，页脚贴底
+- 并发实测：两目标并发扫描结果合并正确（findings 12 / requests 418）
+- mainloop 实测：189 行日志正常滚动、4 条结果入树、摘要同步更新
+
+## v14.2.0 (feature)
+
+**聚焦中高危 + 报文取证 + GUI 导入**：三项按现场反馈落地，全部向后兼容。
+
+### 🎯 只测中高危
+- 新增 `--min-severity {low,medium,high,critical}`（默认 `medium`）：
+  - 报告侧：低于门槛的发现直接丢弃并计数（终端/JSON 显示「已过滤 N 条」）
+  - 扫描侧：`core/registry.py` 给每个模块标注 `SEVERITY_CEILING`，
+    上限低于门槛的模块整块跳过（`medium` 下跳过 info / cveversion / headerpolicy / hpp）
+- 同一套门槛贯通 GUI（下拉「报告门槛」）与配置文件（`min_severity=high`）
+
+### 📨 请求/响应报文可见
+- 新增 `core/evidence.py`：从 `resp.request` 还原完整请求行/头/body，
+  响应侧优先用 `resp.raw.headers` 取原始头；环形缓冲（默认 400 条）按 URL 反查
+- 每条发现自动挂 `http_request` / `http_response`（`--no-http-capture` 关闭）
+- 渲染：终端一行摘要、Markdown `<details>`、HTML 双栏折叠、SARIF `properties.httpRequest/Response`
+- 报文默认脱敏（Authorization / Cookie / Set-Cookie / password·token·secret / 长串 / 手机号 / 邮箱）
+
+### 🖥 GUI 支持导入
+- 目标：单个输入 + 「粘贴多个」/「导入文件」/「Burp 请求」三入口，多目标顺序扫描后合并
+- 鉴权：额外请求头、Cookie 输入框（`k: v; k2: v2` 语法）
+- 详情：双击结果弹出「详情 / 请求报文 / 响应报文」三页，支持复制当前页或全部
+
+### 🐞 修复
+- SARIF 的 `properties` 被重复构造覆盖，导致 `httpRequest` 丢失（改为复用同一个 dict）
+- `ScanResult.merge()` 无返回值（GUI 多目标合并拿到 None）
+- JSON `summary` 补 `min_severity` / `suppressed`
+
+### 🧪 验证
+- `pytest` 94 passed（新增 6 条：门槛过滤、严重级归一、报文脱敏、报文还原与反查、结果合并、模块天花板）
+- 本地 fixture：`--min-severity high` 下 21 条被过滤、4 条 CRITICAL/HIGH 全部带报文；
+  JSON/MD/HTML/SARIF 四种格式均含 `HTTP/1.1` 原文
+
+
 ## v14.1.1 (fix)
 
 - 上传落点探测加缓存：同一目录只做一次目录列表探测，避免 8 种后缀 × 120 候选

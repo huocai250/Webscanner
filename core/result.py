@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from core.categories import INFO_CATEGORIES as _INFO_CATEGORIES
 from core.categories import normalize as _normalize
+from core.severity import rank as _sev_rank, floor_of as _floor_of
 
 
 # 各等级用于风险评分的权重
@@ -45,13 +46,17 @@ PER_CATEGORY_CAP = 30
 
 class Finding:
     def __init__(self, category: str, severity: str, detail: str,
-                 evidence: str = "", url: str = "", confidence: str = "确认"):
+                 evidence: str = "", url: str = "", confidence: str = "确认",
+                 http_request: str = "", http_response: str = ""):
         self.category = _normalize(category)
         self.severity = severity.upper()
         self.detail = detail
         self.evidence = evidence
         self.url = url
         self.confidence = confidence          # 确认 / 疑似 / 信息
+        # v14.2：触发该发现的原始请求/响应（可直接贴进 Repeater 复现）
+        self.http_request = http_request or ""
+        self.http_response = http_response or ""
         self.time = datetime.now().isoformat()
 
     def key(self):
@@ -67,14 +72,21 @@ class Finding:
             "evidence": self.evidence,
             "url": self.url,
             "time": self.time,
+            "http": {
+                "request": self.http_request,
+                "response": self.http_response,
+            } if (self.http_request or self.http_response) else None,
         }
 
 
 class ScanResult:
     SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 
-    def __init__(self, target: str):
+    def __init__(self, target: str, min_severity: str = "INFO"):
         self.target = target
+        # v14.2：入库门槛，低于该等级的发现直接丢弃（--min-severity）
+        self.min_severity = _floor_of(min_severity)
+        self.suppressed = 0                   # 被门槛过滤掉的条数
         self.start_time = datetime.now()
         self.end_time: Optional[datetime] = None
         self.findings: List[Finding] = []
@@ -86,13 +98,20 @@ class ScanResult:
 
     def add(self, category: str, severity: str, detail: str,
             evidence: str = "", url: str = "", confidence: str = "确认",
-            tag: str | None = None) -> bool:
+            tag: str | None = None, http_request: str = "",
+            http_response: str = "") -> bool:
         """添加一条发现；重复项自动忽略。返回是否新增。
 
         tag 用于跨模块的语义级去重：多个模块检测「同一个头缺失」时，
         detail 文案不同但 tag 相同，低等级重复项会被丢弃，避免三重复报。
+        低于 ``min_severity`` 的发现不进入结果（v14.2 降噪）。
         """
-        finding = Finding(category, severity, detail, evidence, url, confidence)
+        if _sev_rank(severity) < _sev_rank(self.min_severity):
+            with self._lock:
+                self.suppressed += 1
+            return False
+        finding = Finding(category, severity, detail, evidence, url, confidence,
+                          http_request, http_response)
         with self._lock:
             key = finding.key()
             if key in self._seen:
@@ -174,6 +193,9 @@ class ScanResult:
                     "confidence": f.confidence,
                     "urls": [f.url] if f.url else [],
                     "count": 1,
+                    # 聚合视图保留第一条命中的报文，报告里点开即可复现
+                    "http_request": f.http_request,
+                    "http_response": f.http_response,
                 }
             else:
                 g["count"] += 1
@@ -183,6 +205,27 @@ class ScanResult:
         return sorted(groups.values(),
                       key=lambda g: (order.get(g["severity"], 9),
                                      g["category"], g["detail"]))
+
+    def merge(self, other: "ScanResult") -> None:
+        """把另一个结果并入当前对象（GUI 多目标顺序扫描用）。"""
+        if other is None:
+            return
+        for f in other.findings:
+            with self._lock:
+                if f.key() in self._seen:
+                    continue
+                self._seen.add(f.key())
+                self.findings.append(f)
+        self.request_count += getattr(other, "request_count", 0)
+        self.suppressed += getattr(other, "suppressed", 0)
+        for chain in getattr(other, "chains", []) or []:
+            self.add_chain(chain.get("name", ""), chain.get("severity", "INFO"),
+                           chain.get("steps", []), chain.get("evidence", ""),
+                           chain.get("findings", 0))
+        store = getattr(other, "store", None)
+        if store is not None and not getattr(self, "store", None):
+            self.store = store
+        return self
 
     def risk_grade(self) -> str:
         score = self.risk_score()

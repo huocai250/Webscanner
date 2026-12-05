@@ -147,6 +147,11 @@ class ScanConfig:
     # 跳过模块（模块 name 集合）
     skip: set = field(default_factory=set)
 
+    # v14.2：降噪与取证
+    min_severity: str = "medium"      # low/medium/high/critical：低于该等级的发现直接丢弃
+    capture_http: bool = True         # 记录命中请求/响应的原始报文
+    max_evidence: int = 400           # 报文缓冲条数
+
     def host(self) -> str:
         return urlparse(self.target).hostname or ""
 

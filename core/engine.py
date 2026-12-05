@@ -39,16 +39,25 @@ def build_plan(cfg: ScanConfig):
         plan += [c for c in load_plugins(cfg.plugins_dir)
                  if getattr(c, "name", c.__name__) not in names]
 
+    # v14.2：只关心中高危——天生低危的模块直接不跑，把请求预算留给注入类
+    floor = getattr(cfg, "min_severity", "medium")
+    low_value = set(registry.modules_below(floor)) if floor != "low" else set()
     selected = []
     for cls in plan:
         name = getattr(cls, "name", cls.__name__)
         if name in cfg.skip:
+            continue
+        if name in low_value and not getattr(cfg, "poc_only", False):
             continue
         # --poc-only 为显式意图，优先级高于 --passive 的模块过滤
         if cfg.passive and not getattr(cls, "passive", False) \
                 and not getattr(cfg, "poc_only", False):
             continue
         selected.append(cls)
+    if low_value:
+        skipped = [registry.display_name(n) for n in low_value]
+        log("INFO", f"按 --min-severity {floor} 跳过 {len(skipped)} 个低价值模块："
+                    f"{'、'.join(skipped)}")
     return selected
 
 
@@ -63,7 +72,8 @@ def _parallel_workers(cfg: ScanConfig) -> int:
 
 def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
     """对单个目标执行完整扫描并返回结果。"""
-    result = ScanResult(cfg.normalized_target())
+    result = ScanResult(cfg.normalized_target(),
+                        min_severity=getattr(cfg, "min_severity", "medium"))
     # v14: 续跑（--resume）——已知发现先写进去重集，本次不再重复报
     if getattr(cfg, "resume", None):
         try:

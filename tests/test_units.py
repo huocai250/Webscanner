@@ -1119,3 +1119,88 @@ def test_mysql_webroots_merge_and_dedup():
     c.webroots = ["/srv/www/", "/var/www/html"]
     f.config = c
     assert MySQLExploitScanner._webroots(f) == ["/var/www/html", "/srv/www"]
+
+
+# ==========================================================================
+# v14.2：中高危门槛 / 报文取证 / 多目标合并
+# ==========================================================================
+def test_severity_floor_filters_and_counts():
+    from core.result import ScanResult
+
+    r = ScanResult("http://t", min_severity="high")
+    assert r.add("SQL 注入", "LOW", "x", "e", "http://t") is False
+    assert r.suppressed == 1 and not r.findings
+    assert r.add("SQL 注入", "HIGH", "x", "e", "http://t") is True
+    assert r.suppressed == 1 and len(r.findings) == 1
+
+
+def test_severity_helpers_normalize():
+    from core import severity
+
+    assert severity.floor_of("MEDIUM") == "MEDIUM"
+    assert severity.floor_of("bogus") == "MEDIUM"
+    assert severity.below("LOW", "medium") is True
+    assert severity.below("CRITICAL", "medium") is False
+    assert "高危" in severity.describe("high")
+    assert "严重" in severity.describe("critical")
+
+
+def test_evidence_redacts_secrets():
+    from core import evidence
+
+    raw_req = ("GET /?token=abcdef HTTP/1.1\r\n"
+               "Host: t\r\nCookie: sid=secret\r\n"
+               "Authorization: Bearer xyz\r\n\r\n")
+    out = evidence.redact(raw_req)
+    assert "abcdef" not in out and "sid=secret" not in out
+    assert "Bearer xyz" not in out
+    assert out.count("***") >= 3
+
+
+def test_evidence_dump_and_store_lookup():
+    import requests
+
+    from core import evidence
+
+    req = requests.Request("POST", "http://t/a?x=1", data="k=v",
+                           headers={"X-T": "1"}).prepare()
+    dump = evidence.dump_request(req)
+    assert dump.startswith("POST /a?x=1 HTTP/1.1")
+    assert "X-T: 1" in dump
+
+    store = evidence.EvidenceStore(limit=20)
+    store.record("POST", req.url, dump, "HTTP/1.1 200 OK\r\n\r\nok")
+    assert store.get("http://t/a?x=1") is not None      # 精确
+    assert store.get("http://t/a") is not None          # 去 query 回落
+    for i in range(30):
+        store.record("GET", "http://t/p%d" % i, dump, dump)
+    assert len(store) <= 20                             # 环形上限（下限 20 条）
+
+
+def test_result_merge_and_http_fields():
+    from core.result import ScanResult
+
+    a = ScanResult("http://t", min_severity="low")
+    a.add("SQL 注入", "HIGH", "u", "e", "http://t/?id=1",
+          http_request="GET /?id=1 HTTP/1.1", http_response="HTTP/1.1 200 OK")
+    a.add("XSS", "LOW", "x", "e", "http://t/?q=1")
+    b = ScanResult("http://u", min_severity="low")
+    b.add("SQL 注入", "HIGH", "u", "e", "http://t/?id=1")   # 与 a 重复
+    b.add("SSRF", "MEDIUM", "s", "e", "http://u/f")
+
+    merged = a.merge(b)
+    assert merged is a
+    assert len(a.findings) == 3                              # 去重后 3 条
+    f = [x for x in a.findings if x.category == "SQL 注入"][0]
+    assert "GET /?id=1" in f.http_request
+    assert f.to_dict()["http"]["response"].startswith("HTTP/1.1 200")
+
+
+def test_registry_severity_ceiling():
+    from core import registry
+
+    assert registry.ceiling("info") == "INFO"
+    assert registry.ceiling("sqli") == "HIGH"
+    assert "info" in registry.modules_below("medium")
+    assert "cveversion" in registry.modules_below("medium")
+    assert registry.ceiling("not-exist") == "HIGH"           # 未知模块按高价值处理

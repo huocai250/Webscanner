@@ -238,3 +238,35 @@ PAYLOAD_TABLE = {
     "smb_exploit": ["DEFAULT_USERS", "DEFAULT_PASSWORDS"],
     "reuse": ["TARGET_SERVICES"],
 }
+
+# 模块「最高可能产出等级」（v14.2）：用于 --min-severity 降噪。
+# 未登记的模块按 HIGH 处理（宁可多跑，不漏中高危）。
+SEVERITY_CEILING = {
+    "info": "INFO",
+    "headerpolicy": "LOW",
+    "hpp": "LOW",
+    "cveversion": "LOW",
+    "wellknown": "MEDIUM",
+    "frontend": "MEDIUM",
+    "csp": "MEDIUM",
+    "sensitivecache": "MEDIUM",
+    "pii": "MEDIUM",
+    "websocket": "MEDIUM",
+    "redirect": "MEDIUM",
+    "hostheader": "MEDIUM",
+    "deserial": "HIGH",
+    "session": "MEDIUM",
+    "csrf": "MEDIUM",
+}
+
+
+def ceiling(name: str) -> str:
+    """该模块最高能产出的等级（大写）。"""
+    return SEVERITY_CEILING.get(name, "HIGH")
+
+
+def modules_below(floor: str) -> list:
+    """在给定门槛下无需运行的模块名（它们只会产出更低等级）。"""
+    from core.severity import rank
+    limit = rank(floor)
+    return [n for n in ORDER if rank(ceiling(n)) < limit]

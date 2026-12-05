@@ -20,7 +20,11 @@ from typing import Callable, Iterable, List, Optional
 
 from core.config import ScanConfig, USER_AGENTS
 from core.result import ScanResult
+from core import evidence as evidence_mod
 from core.oob import build_oob
+
+# 线程数硬上限：GUI 限制 1-64，命令行/配置文件/分布式任务可能传入任意值
+MAX_THREADS = 256
 from core.store import SessionStore
 from core.colors import log
 from utils.ratelimit import RateLimiter, polite_delay
@@ -141,6 +145,9 @@ class ScanContext:
         self._snap_lock = threading.Lock()
         self._probe_lock = threading.Lock()
 
+        # HTTP 报文缓冲（v14.2）：请求/响应原始报文，按 URL 反查给报告用
+        self.evidence = evidence_mod.EvidenceStore()
+
         # 软 404 校准（跨模块共享；基于相似度而非精确长度，降低误报/漏报）
         # 结构：{"statuses": set, "samples": [str, ...]} 或 None（无软 404）
         self.soft404 = None
@@ -210,7 +217,8 @@ class BaseScanner:
         self.session = ctx.session
         self.target = self.config.normalized_target().rstrip("/")
         self.timeout = self.config.timeout
-        self.threads = self.config.threads
+        # 线程数统一收敛：0 会让 ThreadPoolExecutor 直接抛错，过大则拖垮本机
+        self.threads = max(1, min(int(self.config.threads or 1), MAX_THREADS))
 
     # ---- 网络层 ------------------------------------------------------
     def request(self, method: str, url: str, **kwargs) -> Optional[requests.Response]:
@@ -256,6 +264,15 @@ class BaseScanner:
                             resp = resp2
                     except (requests.ConnectionError, requests.Timeout):
                         pass
+                # v14.2：记录原始请求/响应，供发现条目附带可复现报文
+                try:
+                    self.ctx.evidence.record(
+                        method, url,
+                        evidence_mod.dump_request(getattr(resp, "request", None)),
+                        evidence_mod.dump_response(resp),
+                    )
+                except Exception:               # noqa: BLE001 - 取证失败不影响扫描
+                    pass
                 polite_delay(self.config.delay, self.config.jitter)
                 return resp
             except (requests.ConnectionError, requests.Timeout):
@@ -403,8 +420,16 @@ class BaseScanner:
 
     def add(self, category, severity, detail, evidence="", url="", confidence="确认",
             tag=None):
+        """上报一条发现；自动附上触发它的 HTTP 请求/响应报文（v14.2）。"""
+        http = {}
+        try:
+            http = evidence_mod.attach(self, url)
+        except Exception:                       # noqa: BLE001
+            http = {}
         return self.result.add(category, severity, detail, evidence, url,
-                               confidence, tag)
+                               confidence, tag,
+                               http_request=http.get("http_request", ""),
+                               http_response=http.get("http_response", ""))
 
     def injection_targets(self, common_params: list = None) -> list:
         """

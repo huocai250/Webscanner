@@ -16,6 +16,7 @@ from core.result import ScanResult
 from core.version import __tool_version__
 from core import remediation
 from core.categories import owasp_of
+from core.evidence import preview as http_preview
 
 SEV_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 SEV_COLOR = {
@@ -40,6 +41,9 @@ def print_terminal(result: ScanResult):
     raw(f"  耗时     : {result.elapsed()}   |   请求数: {result.request_count}")
     raw(f"  风险评分 : {Colors.BOLD}{score}/100  [{grade}]{Colors.RESET}")
     raw(f"  发现总数 : {total}")
+    if getattr(result, "suppressed", 0):
+        raw(f"  已过滤   : {result.suppressed} 条（低于 --min-severity "
+            f"{getattr(result, 'min_severity', 'MEDIUM')} 的发现未计入）")
     raw(f"  风险分布 : "
         f"{Colors.RED}CRITICAL:{counts['CRITICAL']}  HIGH:{counts['HIGH']}{Colors.RESET}  "
         f"{Colors.YELLOW}MEDIUM:{counts['MEDIUM']}{Colors.RESET}  "
@@ -74,7 +78,8 @@ def print_terminal(result: ScanResult):
         raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
         for g in dup_groups[:15]:
             more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
-            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
+            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}"
+                f"{Colors.RESET} {g['detail'][:60]}{more}")
         raw("")
 
     for sev in SEV_ORDER:
@@ -93,6 +98,9 @@ def print_terminal(result: ScanResult):
                 raw(f"    {Colors.DIM}URL     : {item.url}{Colors.RESET}")
             if item.evidence:
                 raw(f"    {Colors.DIM}Evidence: {str(item.evidence)[:120]}{Colors.RESET}")
+            if getattr(item, "http_request", ""):
+                raw(f"    {Colors.DIM}HTTP    : "
+                    f"{http_preview(item.http_request, item.http_response)}{Colors.RESET}")
         raw("")
 
 
@@ -114,6 +122,8 @@ def save_json(result: ScanResult, path: str):
             **result.summary(),
             "score": result.risk_score(),
             "grade": result.risk_grade(),
+            "min_severity": getattr(result, "min_severity", "INFO"),
+            "suppressed": getattr(result, "suppressed", 0),
         },
         "chains": getattr(result, "chains", []) or [],
         "loot": (getattr(result, "store", None).to_dict()
@@ -177,11 +187,12 @@ def save_markdown(result: ScanResult, path: str):
     dup_groups = [g for g in groups if g["count"] > 1]
     if dup_groups:
         saved = sum(g["count"] for g in dup_groups) - len(dup_groups)
-        raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
+        lines.append(f"## 聚合视图（{len(groups)} 组，合并 {saved} 条重复）\n")
         for g in dup_groups[:15]:
-            more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
-            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
-        raw("")
+            more = f"（{len(g['urls'])} 个 URL）" if len(g["urls"]) > 1 else ""
+            lines.append(f"- [{g['severity']}] {g['category']} ×{g['count']} "
+                         f"{g['detail'][:80]}{more}")
+        lines.append("")
 
     for sev in SEV_ORDER:
         items = result.by_severity(sev)
@@ -199,6 +210,18 @@ def save_markdown(result: ScanResult, path: str):
             if it.category not in seen_cat:
                 lines.append(f"- 修复建议: {remediation.get(it.category)}")
                 seen_cat.add(it.category)
+            if getattr(it, "http_request", ""):
+                lines.append("")
+                lines.append("<details><summary>HTTP 请求</summary>\n")
+                lines.append("```http")
+                lines.append(it.http_request)
+                lines.append("```\n")
+                lines.append("</details>\n")
+                lines.append("<details><summary>HTTP 响应</summary>\n")
+                lines.append("```http")
+                lines.append(it.http_response or "（无响应体）")
+                lines.append("```\n")
+                lines.append("</details>")
             lines.append("")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
@@ -233,11 +256,17 @@ def save_html(result: ScanResult, path: str):
     dup_groups = [g for g in groups if g["count"] > 1]
     if dup_groups:
         saved = sum(g["count"] for g in dup_groups) - len(dup_groups)
-        raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
-        for g in dup_groups[:15]:
-            more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
-            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
-        raw("")
+        agg_rows = ""
+        for g in dup_groups[:20]:
+            more = f"（{len(g['urls'])} 个 URL）" if len(g["urls"]) > 1 else ""
+            agg_rows += (f'<tr><td>{_e(g["severity"])}</td><td>{_e(g["category"])}</td>'
+                         f'<td>{_e(g["detail"][:80])}{_e(more)}</td>'
+                         f'<td>{g["count"]}</td></tr>')
+        sections += (f'<div class="sev-block"><h2 style="color:#8b949e">▶ 聚合视图 '
+                     f'<span class="count">{len(groups)}</span>'
+                     f'<span class="dim">（合并 {saved} 条重复命中）</span></h2>'
+                     f'<table><thead><tr><th>等级</th><th>类别</th><th>结论</th>'
+                     f'<th>次数</th></tr></thead><tbody>{agg_rows}</tbody></table></div>')
 
     for sev in SEV_ORDER:
         items = result.by_severity(sev)
@@ -252,11 +281,20 @@ def save_html(result: ScanResult, path: str):
             if f.category not in cat_seen:
                 rem = f'<div class="rem">🛠 修复建议：{_e(remediation.get(f.category))}</div>'
                 cat_seen.add(f.category)
+            http_block = ""
+            if getattr(f, "http_request", ""):
+                http_block = (
+                    '<details class="http"><summary>HTTP 请求 / 响应（点击展开复现）</summary>'
+                    '<div class="httppair">'
+                    '<pre class="req">' + _e(f.http_request) + '</pre>'
+                    '<pre class="resp">' + _e(f.http_response or "（无响应体）") + '</pre>'
+                    '</div></details>')
             rows += f"""
             <tr>
               <td class="cat">{_e(f.category)}</td>
               <td>{_e(f.detail)}{conf}
                   {f'<div class="evi">{_e(str(f.evidence)[:200])}</div>' if f.evidence else ''}
+                  {http_block}
                   {rem}</td>
               <td class="mono">{_e(f.url) or '-'}</td>
             </tr>"""
@@ -347,6 +385,18 @@ def save_html(result: ScanResult, path: str):
           padding-left:10px; }}
   .mono {{ font-family:ui-monospace,Consolas,monospace; font-size:.82em; word-break:break-all; color:var(--dim); }}
   .empty {{ padding:40px; text-align:center; color:var(--dim); }}
+  .dim {{ color:var(--dim); font-weight:400; font-size:.8em; }}
+  details.http {{ margin-top:10px; }}
+  details.http summary {{ cursor:pointer; font-size:.82em; color:#58a6ff; user-select:none; }}
+  details.http summary:hover {{ text-decoration:underline; }}
+  .httppair {{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }}
+  @media (max-width: 900px) {{ .httppair {{ grid-template-columns:1fr; }} }}
+  .httppair pre {{ font-family:ui-monospace,Consolas,monospace; font-size:.74em;
+                   background:#010409; border:1px solid var(--border); border-radius:6px;
+                   padding:10px; max-height:320px; overflow:auto; white-space:pre-wrap;
+                   word-break:break-all; color:#c9d1d9; }}
+  .httppair pre.req {{ border-left:3px solid #d29922; }}
+  .httppair pre.resp {{ border-left:3px solid #3fb950; }}
   .chain {{ background:var(--panel); border:1px solid var(--border); border-radius:6px;
             padding:14px 18px; margin-bottom:12px; }}
   .chain h3 {{ font-size:.95em; margin-bottom:8px; }}
@@ -433,13 +483,19 @@ def save_sarif(result: ScanResult, path: str, redact: bool = True):
         if f.evidence:
             msg += " | 证据: " + (_redact_text(str(f.evidence)[:200]) if redact
                                         else str(f.evidence)[:200])
+        props = {"confidence": f.confidence,
+                 "severity": f.severity, "owasp": owasp_of(f.category)}
+        if getattr(f, "http_request", ""):
+            props["httpRequest"] = (f.http_request[:4000] if not redact
+                                    else _redact_text(f.http_request[:4000]))
+            props["httpResponse"] = (f.http_response[:4000] if not redact
+                                     else _redact_text(f.http_response[:4000]))
         results.append({
             "ruleId": rid,
             "level": _SARIF_LEVEL.get(f.severity, "note"),
             "message": {"text": msg},
             "locations": [loc],
-            "properties": {"severity": f.severity, "confidence": f.confidence,
-                           "category": f.category, "owasp": owasp_of(f.category)},
+            "properties": props,
         })
     doc = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

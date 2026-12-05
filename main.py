@@ -45,7 +45,8 @@ def parse_args():
                    help="显示版本号并退出")
 
     net = p.add_argument_group("网络")
-    net.add_argument("-t", "--threads", type=int, help="并发线程数（默认 10）")
+    net.add_argument("-t", "--threads", type=int,
+                    help="并发线程数（默认 10，上限 256）")
     net.add_argument("--timeout", type=float, help="请求超时秒数（默认 10）")
     net.add_argument("--retries", type=int, help="失败重试次数（默认 2）")
     net.add_argument("--cookie", help="Cookie 字符串: key=val;key2=val2")
@@ -198,6 +199,12 @@ def parse_args():
                      help="以 worker 模式消费 --broker 队列")
     v14.add_argument("--enqueue", metavar="FILE",
                      help="把目标文件投递进队列后退出")
+    v14.add_argument("--min-severity", dest="min_severity",
+                     choices=["low", "medium", "high", "critical"],
+                     help="只保留该等级及以上的发现（默认 medium；low=全量）")
+    v14.add_argument("--no-http-capture", dest="capture_http",
+                     action="store_false",
+                     help="不在发现里附带请求/响应报文（默认附带）")
 
     misc = p.add_argument_group("运行模式")
     misc.add_argument("--config", metavar="FILE", help="从 scanner.cfg 读取默认参数")
@@ -276,6 +283,9 @@ def build_config(args, target: str) -> ScanConfig:
     ov("db_path", args.db); ov("resume", args.resume)
     ov("diff_scan", args.diff_scan); ov("sarif_out", args.sarif)
     ov("broker", args.broker)
+    ov("min_severity", getattr(args, "min_severity", None))
+    if getattr(args, "capture_http", True) is False:
+        cfg.capture_http = False
     if args.render:      cfg.render = True
     if args.redact is False: cfg.redact = False
     if args.worker:      cfg.worker = True
