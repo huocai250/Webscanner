@@ -46,3 +46,11 @@ passive = false
 
 # 跳过的模块（逗号分隔），可用: subdomain, ports, dirbust, log4shell ...
 skip = subdomain
+
+# v14
+# db_path     = results.db
+# sarif_out   =
+# redact      = true
+# oob_server  =
+# oob_listen  = 0.0.0.0:8888
+# render      = false

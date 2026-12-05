@@ -552,8 +552,20 @@ def main():
         return
 
     if getattr(args, "gui", False):
-        from gui.app import main as gui_main
-        gui_main()
+        try:
+            from gui.app import main as gui_main
+        except Exception as e:                    # noqa: BLE001
+            raw(f"{Colors.RED}[!] 图形界面不可用: {e}{Colors.RESET}")
+            raw("    请确认已安装 Tk（Linux: apt install python3-tk）")
+            sys.exit(1)
+        try:
+            gui_main()
+        except Exception as e:                    # noqa: BLE001
+            if "display" in str(e).lower() or "tcl" in type(e).__name__.lower():
+                raw(f"{Colors.YELLOW}[!] 当前环境没有图形显示（{e}）{Colors.RESET}")
+                raw("    无头环境请用命令行模式：python main.py <目标> -y")
+                sys.exit(1)
+            raise
         return
 
     if args.list_pocs:
