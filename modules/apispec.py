@@ -314,7 +314,9 @@ class APISpecScanner(BaseScanner):
                      url=specs[0][0], confidence="信息", tag="apispec:summary")
             return
 
-        tested = endpoints[: self.MAX_ENDPOINTS]
+        cap = int(getattr(self.config, "max_endpoints", self.MAX_ENDPOINTS)
+                  or self.MAX_ENDPOINTS)
+        tested = endpoints[:cap] if cap > 0 else endpoints
         log("INFO", f"  解析到 {total} 个端点，注册并测试前 {len(tested)} 个")
         self._register(tested)
         self.map(self._probe_endpoint, tested)

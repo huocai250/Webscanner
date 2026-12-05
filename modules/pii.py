@@ -53,7 +53,8 @@ class PIIScanner(BaseScanner):
         urls = {self.target}
         for ip in self.ctx.injection_points:
             urls.add(ip["url"])
-        return list(urls)[:MAX_PAGES]
+        cap = int(getattr(self.config, "max_endpoints", MAX_PAGES) or MAX_PAGES)
+        return list(urls)[:cap] if cap > 0 else list(urls)
 
     def _scan(self, url, reported):
         r = self.probe_get(url)

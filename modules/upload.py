@@ -151,7 +151,7 @@ class UploadScanner(BaseScanner):
             body = r.text or ""
             if r.status_code >= 400:
                 continue
-            candidates = self._candidates(body, filename)
+            candidates = self._candidates(body, filename, r)
             executed = False
             for cand in candidates:
                 rr = self.get(cand)
@@ -217,26 +217,89 @@ class UploadScanner(BaseScanner):
                 return True
         return False
 
-    def _candidates(self, body, filename):
-        """从响应里抽取文件可访问地址 + 常见猜测路径。"""
+    #: 常见上传落点（v14.1：覆盖到框架默认目录）
+    DEFAULT_DIRS = (
+        "/uploads/", "/upload/", "/files/", "/file/", "/images/", "/image/",
+        "/media/", "/static/", "/assets/", "/tmp/", "/temp/", "/data/",
+        "/data/upload/", "/userfiles/", "/attachment/", "/attachments/",
+        "/public/", "/public/upload/", "/storage/", "/content/",
+    )
+
+    #: 响应里可能带出真实路径的 JSON 字段
+    _PATH_KEYS = ("url", "path", "file", "filename", "location", "href",
+                  "filepath", "filePath", "src", "download", "link")
+
+    def _candidates(self, body, filename, resp=None):
+        """从响应里抽取文件可访问地址 + 目录探测 + 常见猜测路径。
+
+        v14.1 相比旧版多了三类来源：
+        1. 响应头 Location / Content-Location（重定向式上传接口）；
+        2. JSON 字段里的 url/path/file 等（前后端分离的上传接口）；
+        3. 对每个候选目录做一次目录列表探测，命中文件名才排到前面。
+        """
+        cap = getattr(self.config, "max_endpoints", 120) or 120
         out = []
+        base = re.sub(r"/[^/]*$", "/", self.target)
+
+        # 1) 正文里的绝对/相对 URL
         for m in URL_IN_BODY_RE.finditer(body):
             u = m.group(0)
-            if u.startswith("http"):
-                out.append(u)
-            else:
-                out.append(self.url(u))
+            out.append(u if u.startswith("http") else self.url(u))
         for m in PATH_IN_BODY_RE.finditer(body):
             u = m.group(0).strip()
             out.append(u if u.startswith("http") else self.url(u))
-        base = re.sub(r"/[^/]*$", "/", self.target)
-        for guess in ("/uploads/", "/upload/", "/files/", "/images/",
-                      "/media/", "/static/", "/tmp/"):
-            out.append(self.url(guess + filename))
+
+        # 2) 文件名直接出现在正文里（"文件名：xxx.php"）
+        for m in re.finditer(r"[\w./-]*" + re.escape(filename), body):
+            token = m.group(0)
+            if not token:
+                continue
+            out.append(token if token.startswith("http") else self.url(
+                token if token.startswith("/") else "/" + token))
+
+        # 3) JSON 字段
+        for key in UploadScanner._PATH_KEYS:
+            for m in re.finditer(
+                    r'"%s"\s*:\s*"([^"]{1,200})"' % re.escape(key), body):
+                val = m.group(1).replace("\\/", "/")
+                if filename not in val and not val.rstrip("/").endswith(
+                        filename.split(".")[-1]):
+                    # 接口只回传目录时，拼上文件名
+                    val = val.rstrip("/") + "/" + filename
+                out.append(val if val.startswith("http") else self.url(
+                    val if val.startswith("/") else "/" + val))
+
+        # 4) 响应头
+        if resp is not None:
+            for hname in ("Location", "Content-Location", "X-File-Path"):
+                hv = resp.headers.get(hname)
+                if hv:
+                    out.append(hv if hv.startswith("http") else self.url(hv))
+
+        # 5) 目录探测：先看目录列表里有没有刚刚的文件
+        dirs = list(UploadScanner.DEFAULT_DIRS)
+        for root in getattr(self.config, "webroots", []) or []:
+            root = str(root).rstrip("/")
+            dirs.append(root + "/" if root.startswith("/") else "/" + root + "/")
+        found = []
+        for d in dirs:
+            listing = self.get(self.url(d), allow_redirects=False)
+            if listing is None or listing.status_code >= 400:
+                continue
+            text = listing.text or ""
+            if filename in text:
+                found.append(self.url(d + filename))
+            elif "Index of" in text or "Directory listing" in text:
+                found.append(self.url(d + filename))
+
+        # 6) 兜底猜测
+        for d in dirs:
+            out.append(self.url(d + filename))
         out.append(base + filename)
+
         seen, uniq = set(), []
-        for u in out:
+        for u in found + out:                      # 目录探测命中的排最前
             if u and u not in seen:
                 seen.add(u)
                 uniq.append(u)
-        return uniq[:12]
+        return uniq[:max(12, cap)]

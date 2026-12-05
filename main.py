@@ -111,6 +111,14 @@ def parse_args():
     ctl.add_argument("--no-exploit", dest="exploit", action="store_false",
                      help="关闭利用级能力（XXE 读文件/SSRF 元数据/SQLi 取数/"
                           "JWT 爆破/命令执行/上传验证）")
+    ctl.add_argument("--webroot", action="append", metavar="DIR",
+                     help="可写 Web 根目录（可重复；Redis/MySQL 写 shell 用）")
+    ctl.add_argument("--parallel-workers", type=int, metavar="N",
+                     help="--parallel 时同时运行的模块数（默认 6）")
+    ctl.add_argument("--max-combos", type=int, metavar="N",
+                     help="单模板 payload 组合上限，0 表示不限制（默认 500）")
+    ctl.add_argument("--max-endpoints", type=int, metavar="N",
+                     help="API 规范/上传候选端点上限（默认 120）")
     ctl.add_argument("--exploit-cmd", metavar="CMD",
                      help="命令注入确认后执行的验证命令（默认 id）")
     ctl.add_argument("--jwt-wordlist", metavar="FILE",
@@ -253,6 +261,10 @@ def build_config(args, target: str) -> ScanConfig:
     ov("json_out", args.output); ov("html_out", args.html); ov("md_out", args.md)
     ov("csv_out", args.csv); ov("log_out", args.log)
     ov("exploit_cmd", args.exploit_cmd); ov("jwt_wordlist", args.jwt_wordlist)
+    ov("parallel_workers", args.parallel_workers); ov("max_combos", args.max_combos)
+    ov("max_endpoints", args.max_endpoints)
+    if args.webroot:
+        cfg.webroots = list(dict.fromkeys(args.webroot))
     ov("dump_limit", args.dump_limit)
 
     # v14: OOB 信标 / 双账号 / 登录 / 库 / 分布式

@@ -52,6 +52,15 @@ def build_plan(cfg: ScanConfig):
     return selected
 
 
+def _parallel_workers(cfg: ScanConfig) -> int:
+    """模块级并发数：显式配置优先，否则 6，且不超过线程数的 2 倍。"""
+    try:
+        want = int(getattr(cfg, "parallel_workers", 6) or 6)
+    except (TypeError, ValueError):
+        want = 6
+    return max(1, min(want, max(2, int(cfg.threads or 10))))
+
+
 def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
     """对单个目标执行完整扫描并返回结果。"""
     result = ScanResult(cfg.normalized_target())
@@ -100,17 +109,21 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
 
     try:
         if getattr(cfg, "parallel", False) and len(plan) > 2:
-            run_module(plan[0])
+            # 顺序前提：Crawler 发现的注入点是后序注入类模块的输入，
+            # Fingerprint 的指纹决定 PoC 模板是否参与匹配。
+            # 这两步之外，全部模块进同一个池子里跑（v14.1 起不再只并行被动模块）。
+            workers = _parallel_workers(cfg)
+            head = [plan[0]]
             rest = plan[1:]
-            passive = [c for c in rest if getattr(c, "passive", False)]
-            active = [c for c in rest if not getattr(c, "passive", False)]
-            if passive:
-                log("INFO", f"并行执行 {len(passive)} 个被动模块"
-                            f"（{min(6, cfg.threads)} 线程）")
-                with ThreadPoolExecutor(max_workers=max(1, min(6, cfg.threads))) as ex:
-                    list(ex.map(run_module, passive))
-            for cls in active:
+            fp = [c for c in rest if getattr(c, "name", "") == "fingerprint"]
+            rest = [c for c in rest if c not in fp]
+            for cls in head + fp:
                 run_module(cls)
+            if rest:
+                log("INFO", f"并行执行 {len(rest)} 个模块（{workers} 并发，"
+                            f"单模块内部仍按 --threads 并发）")
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    list(ex.map(run_module, rest))
         else:
             for cls in plan:
                 run_module(cls)

@@ -38,9 +38,9 @@ SCANS = {}
 _SID_RE = re.compile(r"^[0-9a-f]{12}$")
 SCAN_TTL = 3600        # 已完成扫描在内存里的保留秒数
 MAX_SCANS = 200        # 兜底上限
-MAX_THREADS = 64
-MAX_URLS = 1000
-MAX_RATE = 50.0
+MAX_THREADS = 256
+MAX_URLS = 100000
+MAX_RATE = 1000.0
 REPORT_DIR = os.environ.get("WVS_REPORT_DIR", "webui_reports")
 
 

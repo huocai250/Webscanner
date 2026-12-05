@@ -661,11 +661,23 @@ class PocRunner:
                 out[name] = vals[0]
         return out
 
-    def _part_text(self, resp, part):
+    def _part_text(self, resp, part, state=None):
+        """取匹配文本。
+
+        v14.1：支持 `body_1` / `header_2` / `raw_3` 这类下标写法，
+        这样 `req-condition: true` 的模板可以回溯任意前序响应，
+        而不只是最后一条。
+        """
+        part = (part or "body").lower()
+        m = re.match(r"^(body|header|all_headers|raw|response|all)_(\d+)$", part)
+        if m and state:
+            base, idx = m.group(1), int(m.group(2))
+            prev = (state.get("responses") or [])
+            if 0 < idx <= len(prev):
+                return self._part_text(prev[idx - 1], base, None)
         body = resp.text or ""
         header_blob = "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
         raw_resp = f"HTTP/1.1 {resp.status_code}\n{header_blob}\n\n{body}"
-        part = (part or "body").lower()
         if part in ("header", "all_headers"):
             return header_blob
         if part == "raw" or part == "response":
@@ -701,7 +713,7 @@ class PocRunner:
             cl = len(resp.content or b"")
             ok = cl in (m.get("size") or [])
         elif mtype == "word":
-            hay = self._part_text(resp, part)
+            hay = self._part_text(resp, part, state)
             words = m.get("words") or []
             c = str(m.get("condition", "or")).lower()
             if ci:
@@ -710,7 +722,7 @@ class PocRunner:
             checks = [w in hay for w in words]
             ok = all(checks) if c == "and" else any(checks)
         elif mtype == "regex":
-            hay = self._part_text(resp, part)
+            hay = self._part_text(resp, part, state)
             pats = m.get("regex") or []
             c = str(m.get("condition", "or")).lower()
             flags = re.I if ci else 0
@@ -761,6 +773,24 @@ class PocRunner:
             fields[f"content_length_{i}"] = len(prev.content or b"")
         return fields
 
+    def _capped(self, n: int) -> int:
+        cap = self._combo_cap()
+        return min(n, cap) if cap else n
+
+    def _combo_cap(self) -> int:
+        """单模板 payload 组合上限。
+
+        默认 500（防止 clusterbomb 组合爆炸），配置 `--max-combos 0`
+        时返回 0，表示不设上限。
+        """
+        cfg = getattr(self.s, "config", None)
+        cap = getattr(cfg, "max_combos", self.MAX_PAYLOAD_COMBOS)
+        try:
+            cap = int(cap)
+        except (TypeError, ValueError):
+            cap = self.MAX_PAYLOAD_COMBOS
+        return cap if cap > 0 else 0
+
     # ---- payload 组合 ----
     def _payload_combos(self, req):
         payloads = req.get("payloads") or {}
@@ -790,7 +820,7 @@ class PocRunner:
         names = list(cleaned.keys())
         if attack == "pitchfork":
             n = max(len(cleaned[k]) for k in names)
-            n = min(n, self.MAX_PAYLOAD_COMBOS)
+            n = self._capped(n)
             combos = []
             for i in range(n):
                 combos.append({k: cleaned[k][i % len(cleaned[k])] for k in names})
@@ -801,12 +831,12 @@ class PocRunner:
             combos = []
             for vals in prod:
                 combos.append(dict(zip(names, vals)))
-                if len(combos) >= self.MAX_PAYLOAD_COMBOS:
+                if self._combo_cap() and len(combos) >= self._combo_cap():
                     break
             return combos
         # batteringram：各变量独立迭代（每次只替换一个变量集合 -> 简化：同步推进）
         n = max(len(cleaned[k]) for k in names)
-        n = min(n, self.MAX_PAYLOAD_COMBOS)
+        n = self._capped(n)
         return [{k: cleaned[k][i % len(cleaned[k])] for k in names} for i in range(n)]
 
     # ---- 单请求执行 ----

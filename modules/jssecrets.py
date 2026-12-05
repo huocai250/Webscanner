@@ -57,7 +57,8 @@ class JSSecretScanner(BaseScanner):
             full = urljoin(base, m.group(1))
             if urlparse(full).netloc == urlparse(self.target).netloc:
                 urls.add(full.split("#")[0])
-        return list(urls)[:MAX_JS]
+        cap = int(getattr(self.config, "max_endpoints", MAX_JS) or MAX_JS)
+        return list(urls)[:cap] if cap > 0 else list(urls)
 
     def _scan_js(self, url):
         r = self.get(url)

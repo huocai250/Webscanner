@@ -1,4 +1,4 @@
-# WebVulnScanner v14.0.1
+# WebVulnScanner v14.1
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -34,7 +34,7 @@
 | **战利品仓库** | 跨模块共享凭据 / 令牌 / 读取的文件 / Shell / 端点，`--session-out` 导出 JSON，报告里单列一节 |
 | **73 个模块** | 检测 + 利用一体化，`--no-exploit` 一键退回纯检测 |
 | **原始请求导入** | `-r req.txt` 直接吃 Burp「Copy as raw」，自动还原目标/头/Cookie/body |
-| **更快** | `--parallel` 被动模块并行；MySQL/Redis 先做端口预检，全量扫描 159s → 14s |
+| **更快** | `--parallel` 全模块并行（2.7×）；MySQL/Redis 先做端口预检；PoC 组合上限、端点上限均可配 |
 | **PoC 引擎** | nuclei 兼容子集，8,600+ 模板（1,700+ 高危 CVE），支持 raw 请求、DSL 匹配器、extractor、payload 模糊测试 |
 | **误报治理** | 软 404 相似度校准、弱匹配守卫、跨模块 tag 去重、证据脱敏 |
 | **跨平台** | Windows / Linux / macOS 一致，CI 在 3 平台 × 4 个 Python 版本上跑单元测试 + 冒烟扫描 |
@@ -253,7 +253,8 @@ requests:
 | PoC | `--poc`、`--poc-tags`、`--poc-severity`、`--poc-all`、`--poc-only`、`--pocs`、`--list-pocs` |
 | 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`--session-out`、`-q`、`--no-color` |
 | 模块控制 | `--skip`、`--fast`、`--templates`、`--plugins`、`--wordlist`、`--subdomain-wordlist` |
-| 运行模式 | `-y/--yes`、`--config`、`--web`、`--gui`、`-V/--version`、`--parallel`、`--no-chains`、`-r/--input-request`、`--scheme` |
+| 运行模式 | `-y/--yes`、`--config`、`--web`、`--gui`、`-V/--version`、`--parallel`、`--parallel-workers`、`--no-chains`、`-r/--input-request`、`--scheme` |
+| 规模上限 | `--max-combos`（0=不限）、`--max-endpoints`、`--max-requests`、`--webroot`（可重复） |
 | 图形/自检 | `--gui`、`--stats` |
 | 认证与会话 | `--auth-a`、`--auth-b`、`--login-url`、`--login-data`、`--login-user`、`--login-pass`、`--login-token-regex` |
 | 结果库 | `--db`、`--resume`、`--diff` |
@@ -311,7 +312,7 @@ python main.py https://example.com --config scanner.cfg
 ## 🧪 质量
 
 ```bash
-python -m pytest tests -q          # 83 passed
+python -m pytest tests -q          # 88 passed
 python -m compileall -q core modules utils webui main.py
 ```
 
@@ -340,6 +341,7 @@ tools/     PoC 索引构建等工具
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。近期：
 
+- **v14.1.0** — `--parallel` 全模块并行、PoC `req-condition` 下标匹配、上传落点发现升级、Redis/MySQL 多 Web 根 + `general_log` 兜底、硬上限全部可配
 - **v14.0.0** — 图形界面（Tkinter）、模块自注册 + `--stats`、分类常量化与 OWASP 映射、结果库/`--resume`/`--diff`、SARIF + 证据脱敏、聚合报告、OOB 回连确认、Swagger 驱动与双账号越权、Docker/K8s/SSH/SMB/凭据复用、`--render`/`--broker`/`--new-module`，模块 80 个
 - **v13.0.0** — 新增 9 个服务级利用模块（Redis / MySQL / Tomcat / ActiveMQ / Jolokia / Nacos / Solr / ES / 日志投毒）、攻击链编排与 pivot、战利品仓库、原始请求导入、被动并行，全量扫描 159s → 14s
 - **v12.2.0** — 恢复利用级能力（XXE / SSRF / SQLi 取数 / JWT 爆破 / 命令执行 / 上传 / 载荷生成），修 5 个实测 bug

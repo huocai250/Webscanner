@@ -1,5 +1,45 @@
 # 更新日志
 
+## v14.1.0 (feature)
+
+**去掉硬上限 + 真并行**：把 v14.0 留下的四条「已知限制」逐条拆掉，
+并把散落在各模块里的硬编码上限统一改成可配置项。
+
+### ⚡ 并行
+
+- `--parallel` 不再只并行被动模块：Crawler（注入点来源）与 Fingerprint（PoC 模板
+  匹配依据）先单独跑，其余 78 个模块进同一个池子；`--parallel-workers N` 控制并发。
+- 实测同一 fixture 全量扫描：33.5s → 12.2s（2.7×），发现集合完全一致（28 条）。
+
+### 🔗 PoC 引擎 req-condition 全量语义
+
+- `body_1` / `header_2` / `raw_3` 这类带下标的匹配文本现在真正指向对应前序响应
+  （之前只取最后一条，`req-condition: true` 模板等于只看末次结果）。
+- 新增 `--max-combos N`：单模板 payload 组合上限可关掉（`0` = 不限制），
+  不再被写死的 500 截断。
+
+### 🎯 上传落点
+
+- `_candidates()` 从「猜 7 个目录」扩到：正文 URL/路径、文件名出现位置、
+  JSON 的 url/path/file 字段、`Location`/`Content-Location`/`X-File-Path` 响应头、
+  21 个常见上传目录的目录列表探测、`--webroot` 追加目录，命中目录排最前。
+- 候选上限 `--max-endpoints`（默认 120）。
+
+### 🗄 写 Shell 成功率
+
+- Redis / MySQL 支持多个 Web 根（`--webroot` 可重复，与 `--redis-webroot` /
+  `--mysql-webroot` 合并去重），逐个尝试并在成功后回读验证。
+- MySQL `INTO OUTFILE` 被 `secure_file_priv` 挡住时，回退 `general_log` 写文件验证，
+  能写即报 CRITICAL 并记录落地路径。
+- Shell 命名带随机串，避免 `already exists` 卡死；`.php` → `.phtml` → `.php5` 依次尝试。
+
+### 🧹 其他
+
+- 其他上限一并可配：`--max-endpoints` 同时作用于 Swagger 端点、越权对比 URL、
+  PII 页面与 JS 文件数；Web UI 的线程/URL/速率上限放宽到 256 / 100000 / 1000。
+- 启动 banner 的「N 检测模块 · N PoC」改为实时计算（之前写死 63 个模块）。
+- 新增 5 个单测；`pytest` 88 passed。
+
 ## v14.0.1 (fix)
 
 **误报治理与检测盲区修复**：对 v14.0.0 做了一轮「真跑一遍看结果」的审计，

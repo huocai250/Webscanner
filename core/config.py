@@ -138,6 +138,12 @@ class ScanConfig:
     worker: bool = False                # 以 worker 模式消费队列
     enqueue_targets: str | None = None  # 把目标文件投递到队列后退出
 
+    # v14.1：去掉硬编码上限
+    parallel_workers: int = 6           # --parallel 时同时跑的模块数
+    max_combos: int = 500               # 单模板 payload 组合上限，0 = 不限制
+    max_endpoints: int = 120            # API 规范/上传候选端点上限
+    webroots: list = field(default_factory=list)  # 额外 Web 根目录（写 shell 用）
+
     # 跳过模块（模块 name 集合）
     skip: set = field(default_factory=set)
 

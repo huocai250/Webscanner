@@ -193,9 +193,34 @@ def raw(msg: str = ""):
             _log_file.write(Colors.strip(msg) + "\n")
 
 
+def _banner_stats() -> str:
+    """模块/模板/规则计数（懒加载，避免 colors ← registry ← modules 的循环导入）。"""
+    try:
+        from core.registry import all_scanners
+        mods = len(all_scanners())
+    except Exception:                             # noqa: BLE001
+        mods = 0
+    try:
+        import json
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "pocs", "index.json"), "r",
+                  encoding="utf-8") as fh:
+            data = json.load(fh)
+        pocs = len(data.get("templates") or data or [])
+    except Exception:                             # noqa: BLE001
+        pocs = 0
+    if mods and pocs:
+        return f"{mods} 检测模块 · {pocs} PoC"
+    if mods:
+        return f"{mods} 检测模块"
+    return ""
+
+
 def banner():
     if _quiet:
         return
+    stats = _banner_stats()
     with _print_lock:
         emit(f"""{Colors.CYAN}{Colors.BOLD}
  ██╗    ██╗███████╗██████╗ ███████╗ ██████╗ █████╗ ███╗   ██╗
@@ -205,7 +230,7 @@ def banner():
  ╚███╔███╔╝███████╗██████╔╝███████║╚██████╗██║  ██║██║ ╚████║
   ╚══╝╚══╝ ╚══════╝╚═════╝ ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝
 {Colors.RESET}
-  {Colors.BOLD}{__tool_version__}{Colors.RESET}  {Colors.DIM}(63 检测模块 · 8600+ PoC · 10000+ 规则){Colors.RESET}
+  {Colors.BOLD}{__tool_version__}{Colors.RESET}  {Colors.DIM}({stats}){Colors.RESET}
   {Colors.DIM}Author : {Colors.CYAN}火柴{Colors.RESET}
   {Colors.DIM}GitHub : {Colors.CYAN}https://github.com/huocai250{Colors.RESET}
   {Colors.DIM}Warning: 仅供授权渗透测试与安全研究使用{Colors.RESET}

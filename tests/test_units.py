@@ -1023,3 +1023,99 @@ def test_sqli_error_patterns_cover_classics():
     ]
     for body in samples:
         assert any(re.search(p, body, re.I) for p in ERROR_PATTERNS), body
+
+def test_poc_combo_cap_zero_means_unlimited():
+    """--max-combos 0 必须真正不设上限；正数则截断。"""
+    from core.config import ScanConfig
+    from core.poc_engine import PocRunner
+
+    class S:
+        def __init__(self, cfg):
+            self.config = cfg
+
+    cfg = ScanConfig(target="http://x")
+    cfg.max_combos = 0
+    r = PocRunner(S(cfg), [])
+    assert r._combo_cap() == 0
+    assert r._capped(1000000) == 1000000
+    cfg.max_combos = 50
+    assert r._capped(1000000) == 50
+
+
+def test_poc_part_index_reads_previous_response():
+    """req-condition 的 body_1/body_2 必须能取到对应前序响应。"""
+    from core.poc_engine import PocRunner
+
+    class S:
+        config = None
+
+    class R:
+        def __init__(self, code, text):
+            self.status_code = code
+            self.text = text
+            self.headers = {}
+            self.content = text.encode()
+
+    r = PocRunner(S(), [])
+    state = {"responses": [R(200, "first"), R(404, "second")]}
+    last = R(500, "last")
+    assert r._part_text(last, "body_1", state) == "first"
+    assert r._part_text(last, "body_2", state) == "second"
+    assert r._part_text(last, "body_9", state) == "last"
+    assert r._part_text(last, "status_1", state) == last.text  # 非下标写法回落
+
+
+def test_parallel_workers_bounds():
+    from core.config import ScanConfig
+    from core.engine import _parallel_workers
+
+    c = ScanConfig(target="http://x")
+    c.parallel_workers = 3
+    assert _parallel_workers(c) == 3
+    c.parallel_workers = 100
+    c.threads = 10
+    assert _parallel_workers(c) == 10          # 不超过 threads 本身
+    c.parallel_workers = 1
+    assert _parallel_workers(c) == 1
+
+
+def test_upload_candidates_extract_json_and_location():
+    """上传落点：JSON 字段、Location 头、目录猜测都要覆盖。"""
+    from core.config import ScanConfig
+    from modules.upload import UploadScanner
+
+    class Resp:
+        status_code = 200
+        headers = {"Location": "/media/wvs.php"}
+        text = '{"url":"/uploads/wvs.php","path":"/files"}'
+
+    class Fake:
+        target = "http://t/"
+        config = ScanConfig(target="http://t/")
+
+        def url(self, path):
+            return "http://t" + path if path.startswith("/") else path
+
+        def get(self, *_a, **_k):
+            return None
+
+    out = UploadScanner._candidates(Fake(), Resp.text, "wvs.php", Resp())
+    assert "http://t/uploads/wvs.php" in out
+    assert "http://t/files/wvs.php" in out
+    assert "http://t/media/wvs.php" in out
+    assert any(u.endswith("/uploads/wvs.php") for u in out)
+
+
+def test_mysql_webroots_merge_and_dedup():
+    from core.config import ScanConfig
+    from modules.mysql_exploit import MySQLExploitScanner
+
+    class Fake:
+        pass
+
+    f = Fake()
+    c = ScanConfig(target="http://t")
+    c.mysql_webroot = "/var/www/html/"
+    c.webroots = ["/srv/www/", "/var/www/html"]
+    f.config = c
+    assert MySQLExploitScanner._webroots(f) == ["/var/www/html", "/srv/www"]

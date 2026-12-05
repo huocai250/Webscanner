@@ -48,7 +48,8 @@ class DOMXSSScanner(BaseScanner):
                 jr = self.get(ju)
                 if jr and jr.text:
                     docs.append((ju, jr.text))
-            if len(docs) >= MAX_JS:
+            cap = int(getattr(self.config, "max_endpoints", MAX_JS) or MAX_JS)
+            if len(docs) >= cap:
                 break
         for url, code in docs:
             self._analyze(url, code)

@@ -211,7 +211,9 @@ class AuthzScanner(BaseScanner):
             return len(PROTECTED_HINTS)
 
         urls.sort(key=rank)            # 稳定排序：同优先级保持发现顺序
-        return urls[: self.MAX_TARGETS]
+        cap = int(getattr(self.config, "max_endpoints", self.MAX_TARGETS)
+                  or self.MAX_TARGETS)
+        return urls[:cap] if cap > 0 else urls
 
     # ---- 双身份对比 --------------------------------------------------
     def _check(self, url):
