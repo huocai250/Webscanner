@@ -734,6 +734,267 @@ def test_default_ports_and_creds():
     assert any(u == "nacos" for u, _ in DEFAULT_CREDS)
 
 
+def test_v14_apispec_paths():
+    from modules.apispec import SPEC_PATHS
+    assert SPEC_PATHS
+    assert len(SPEC_PATHS) >= 8
+    assert len(set(SPEC_PATHS)) == len(SPEC_PATHS)
+    assert all(p.startswith("/") for p in SPEC_PATHS)
+    assert "/v2/api-docs" in SPEC_PATHS and "/swagger.json" in SPEC_PATHS
+
+
+def test_v14_apispec_parse():
+    import json
+    from modules.apispec import parse_spec, spec_declares_security
+
+    raw = json.dumps({
+        "swagger": "2.0",
+        "basePath": "/api",
+        "paths": {
+            "/users/{id}": {
+                "parameters": [{"name": "X-Trace", "in": "header"}],
+                "get": {
+                    "summary": "获取用户",
+                    "parameters": [
+                        {"name": "id", "in": "path", "required": True},
+                        {"name": "verbose", "in": "query"},
+                    ],
+                },
+                "post": {
+                    "parameters": [{
+                        "name": "body", "in": "body",
+                        "schema": {"properties": {"email": {"type": "string"},
+                                                  "age": {"type": "integer"}}},
+                    }],
+                },
+            },
+            "/orders": {"get": {"operationId": "listOrders"}},
+        },
+    })
+    spec = json.loads(raw)
+    eps = parse_spec(spec)
+    assert isinstance(eps, list)
+    assert len(eps) == 3
+    for ep in eps:
+        assert set(ep) >= {"path", "method", "base", "params", "headers", "summary"}
+        assert ep["base"] == "/api"
+
+    get_user = [e for e in eps if e["method"] == "GET" and e["path"] == "/users/{id}"][0]
+    # path 参数 id 与 query 参数 verbose 都进 params；header 参数单独进 headers
+    assert get_user["params"]["id"] == "1" and get_user["params"]["verbose"] == "1"
+    assert "X-Trace" in get_user["headers"] and "X-Trace" not in get_user["params"]
+    assert get_user["summary"] == "获取用户"
+
+    post_user = [e for e in eps if e["method"] == "POST"][0]
+    assert post_user["params"]["email"] == "1" and post_user["params"]["age"] == "1"
+
+    # 没有任何 security/securityDefinitions 时应判定为「未声明鉴权」
+    assert spec_declares_security(spec) is False
+    spec["securityDefinitions"] = {"api_key": {"type": "apiKey", "name": "X-Key",
+                                               "in": "header"}}
+    assert spec_declares_security(spec) is True
+    # 非法输入不抛异常
+    assert parse_spec({}) == [] and parse_spec(None) == []
+
+
+def test_v14_authz_parse_cred():
+    from modules.authz import _parse_cred
+    headers, cookies = _parse_cred("a=1; b=2")
+    assert cookies == {"a": "1", "b": "2"} and headers == {}
+    headers, cookies = _parse_cred("Authorization: Bearer x")
+    assert headers == {"Authorization": "Bearer x"} and cookies == {}
+    headers, cookies = _parse_cred("Cookie: sessionid=abc; role=user")
+    assert cookies == {"sessionid": "abc", "role": "user"} and headers == {}
+    # 空输入不炸
+    assert _parse_cred("") == ({}, {})
+    assert _parse_cred(None) == ({}, {})
+
+
+# ---------------- v14 服务级：docker / k8s / ssh / smb / reuse ----------------
+
+def test_v14_docker_api_paths():
+    from modules.docker_exploit import DockerScanner, API_PATHS, ESCAPE_CHECKS
+    assert API_PATHS and len(API_PATHS) >= 4
+    assert all(p.startswith("/") for p in API_PATHS)
+    assert "/version" in API_PATHS and "/containers/json" in API_PATHS
+    assert ESCAPE_CHECKS and all(set(c) >= {"path", "field", "severity", "detail"}
+                                 for c in ESCAPE_CHECKS)
+    assert any(c["field"] == "Privileged" for c in ESCAPE_CHECKS)
+    assert DockerScanner.name == "docker"
+    assert DockerScanner.payloads() == len(API_PATHS) + len(ESCAPE_CHECKS)
+
+
+def test_v14_k8s_ports():
+    from modules.k8s_exploit import (K8sScanner, API_PORT, KUBELET_PORT,
+                                     KUBELET_RO_PORT, API_PATHS, KUBELET_PATHS)
+    assert API_PORT == 6443 and KUBELET_PORT == 10250 and KUBELET_RO_PORT == 10255
+    assert API_PATHS and "/version" in API_PATHS and "/api/v1/secrets" in API_PATHS
+    assert KUBELET_PATHS and "/pods" in KUBELET_PATHS
+    assert K8sScanner.name == "k8s"
+    assert K8sScanner.payloads() == len(API_PATHS) + len(KUBELET_PATHS)
+
+
+def test_v14_ssh_dict_sizes():
+    from modules.ssh_exploit import (SSHScanner, DEFAULT_USERS, DEFAULT_PASSWORDS,
+                                     WEAK_ALGOS, parse_banner)
+    assert len(DEFAULT_USERS) > 5 and len(DEFAULT_PASSWORDS) > 5
+    assert "root" in DEFAULT_USERS and "" in DEFAULT_PASSWORDS
+    assert SSHScanner.payloads() == (len(DEFAULT_USERS) + len(DEFAULT_PASSWORDS)
+                                     + len(WEAK_ALGOS))
+    info = parse_banner("SSH-2.0-OpenSSH_7.4\r\n")
+    assert info["protocol"] == "SSH" and info["proto_version"] == "2.0"
+    assert info["software"] == "OpenSSH" and info["version"] == "7.4"
+    # 非法 banner 不炸
+    assert parse_banner("")["raw"] == "" and parse_banner("HTTP/1.1 200")["protocol"] == ""
+
+
+def test_v14_smb_negotiate_packet():
+    import struct
+    from modules.smb_exploit import (build_negotiate, build_netbios_session_request,
+                                     parse_negotiate, DIALECTS, SMB2_HEADER_SIZE,
+                                     NEGOTIATE_BODY_SIZE, NETBIOS_HEADER_SIZE)
+    pkt = build_negotiate()
+    assert len(pkt) == (NETBIOS_HEADER_SIZE + SMB2_HEADER_SIZE
+                        + NEGOTIATE_BODY_SIZE + 2 * len(DIALECTS))
+    assert int.from_bytes(pkt[1:4], "big") == len(pkt) - NETBIOS_HEADER_SIZE
+    assert pkt[4:8] == b"\xfeSMB"
+    # StructureSize / Command / DialectCount 字段位置
+    assert struct.unpack("<H", pkt[4 + 4:4 + 6])[0] == SMB2_HEADER_SIZE
+    assert struct.unpack("<H", pkt[4 + 12:4 + 14])[0] == 0          # NEGOTIATE
+    assert struct.unpack("<H", pkt[4 + SMB2_HEADER_SIZE + 2:
+                                 4 + SMB2_HEADER_SIZE + 4])[0] == len(DIALECTS)
+    # 自定义方言（含 3.1.1）也能正确增长
+    assert len(build_negotiate((0x0202, 0x0311))) == (NETBIOS_HEADER_SIZE
+                                                     + SMB2_HEADER_SIZE
+                                                     + NEGOTIATE_BODY_SIZE + 4)
+
+    nb = build_netbios_session_request()
+    assert nb[0] == 0x81 and int.from_bytes(nb[1:3], "big") == len(nb) - 3
+    assert len(nb) == 3 + 68
+
+    resp = bytearray(70)
+    resp[0:4] = b"\xfeSMB"
+    resp[66:68] = b"\x01\x00"          # SIGNING_ENABLED
+    resp[68:70] = b"\x02\x03"          # 0x0302
+    info = parse_negotiate(bytes(resp))
+    assert info["dialect"] == 0x0302 and info["version"] == "SMB 3.0.2"
+    assert info["signing_enabled"] and not info["signing_required"]
+    resp[66:68] = b"\x03\x00"          # ENABLED | REQUIRED
+    assert parse_negotiate(bytes(resp))["signing_required"] is True
+    assert parse_negotiate(b"\xffSMB" + b"\x00" * 60)["smb1"] is True
+    assert parse_negotiate(b"")["status"] == -1
+
+
+def test_v14_reuse_target_services():
+    from modules.reuse import (ReuseScanner, TARGET_SERVICES, parse_ports,
+                               basic_auth_header, same_segment)
+    assert 6379 in TARGET_SERVICES and TARGET_SERVICES[6379] == "redis"
+    assert TARGET_SERVICES[3306] == "mysql" and TARGET_SERVICES[22] == "ssh"
+    assert 8080 in TARGET_SERVICES and 9200 in TARGET_SERVICES
+    assert TARGET_SERVICES[5432] == "postgres"
+    assert ReuseScanner.name == "reuse" and ReuseScanner.passive is False
+    assert ReuseScanner.payloads() == len(TARGET_SERVICES)
+    assert parse_ports("22,3306,6379") == [22, 3306, 6379]
+    assert parse_ports("") == [] and parse_ports("abc,99999") == []
+    assert basic_auth_header("root", "123456") == "Basic cm9vdDoxMjM0NTY="
+    assert same_segment("10.0.0.5", "10.0.0.9") is True
+    assert same_segment("10.0.1.5", "10.0.0.9") is False
+
+
+def test_v14_categories_normalize():
+    from core.categories import ALL, normalize, owasp_of
+    assert normalize("SQL注入") == "SQL 注入"
+    assert normalize("Redis未授权") == "Redis 未授权"
+    assert normalize("Nope") == "Nope"
+    assert len(ALL) >= 70
+    assert owasp_of("SQL 注入").startswith("A03")
+    assert owasp_of("完全不存在") == ""
+
+
+def test_v14_registry_complete():
+    from core import registry
+    scanners = registry.all_scanners()
+    names = [getattr(c, "name", "") for c in scanners]
+    assert len(scanners) >= 78
+    assert len(names) == len(set(names))
+    assert registry.missing_meta() == ([], [])
+    assert registry.checks_total() > 10000
+    assert registry.get("poc") is not None
+
+
+def test_v14_snapshot_similarity():
+    from core.scanner import body_similarity, normalize_body
+    a = normalize_body("Order 12345 not found at 2024-01-01")
+    b = normalize_body("Order 99999 not found at 2025-12-31")
+    assert a == b
+    assert body_similarity(a, b) == 1.0
+    assert body_similarity("abc", "xyz") < 0.5
+
+
+def test_v14_db_roundtrip(tmp_path=None):
+    import tempfile, os
+    from core.db import open_db
+    from core.result import ScanResult
+    r = ScanResult("http://example.com")
+    r.add("SQL 注入", "CRITICAL", "布尔盲注", evidence="id=1", url="http://example.com/x?id=1")
+    r.add("安全头缺失", "LOW", "缺少 CSP")
+    d = os.path.join(tempfile.mkdtemp(), "t.db")
+    db = open_db(d)
+    sid = db.save(r)
+    assert sid
+    assert len(db.findings(sid)) == 2
+    assert len(db.seen_keys(sid)) == 2
+    r2 = ScanResult("http://example.com")
+    r2.add("SQL 注入", "CRITICAL", "布尔盲注", evidence="id=1", url="http://example.com/x?id=1")
+    r2.add("XSS", "HIGH", "反射型")
+    diff = db.diff(sid, r2)
+    assert len(diff["added"]) == 1 and diff["added"][0]["category"] == "XSS"
+    assert len(diff["fixed"]) == 1
+    db.close()
+
+
+def test_v14_sarif_structure():
+    import json, tempfile, os
+    from core.result import ScanResult
+    from utils.report import save_sarif
+    r = ScanResult("http://example.com")
+    r.add("SQL 注入", "CRITICAL", "报错注入", evidence="token=abc",
+          url="http://example.com/a?id=1", confidence="确认")
+    out = os.path.join(tempfile.mkdtemp(), "r.sarif")
+    assert save_sarif(r, out)
+    with open(out, encoding="utf-8") as fh:
+        data = json.load(fh)
+    assert data["version"] == "2.1.0"
+    res = data["runs"][0]["results"][0]
+    assert res["level"] == "error"
+    assert res["properties"]["severity"] == "CRITICAL"
+    assert res["properties"]["owasp"].startswith("A03")
+
+
+def test_v14_redact_text():
+    from utils.report import _redact_text
+    out = _redact_text("password=hunter2 token: abcdef123456 user@a.com 13800138000")
+    assert "hunter2" not in out
+    assert "user@a.com" not in out
+    assert "13800138000" not in out
+
+
+def test_v14_scaffold_helpers():
+    from core.scaffold import _pascal, checklist
+    assert _pascal("my_check") == "MyCheckScanner"
+    text = checklist("my_check", "MyCheckScanner")
+    assert "registry" in text and "MyCheckScanner" in text
+
+
+def test_v14_oob_null(monkeypatch=None):
+    from core.config import ScanConfig
+    from core.oob import build_oob
+    cfg = ScanConfig("http://example.com")
+    client = build_oob(cfg)
+    assert client.usable() is False
+    assert client.hits() == []
+
+
 if __name__ == "__main__":
     # 允许不装 pytest 也能跑
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

@@ -26,7 +26,7 @@ from core.batch import run_batch, load_targets
 from core.rawrequest import load_raw_request
 from utils.http import parse_cookies
 from utils.report import (print_terminal, save_json, save_html,
-                          save_markdown, save_csv)
+                          save_markdown, save_csv, save_sarif)
 
 
 def _split(text: str) -> list[str]:
@@ -152,6 +152,45 @@ def parse_args():
     svc.add_argument("--jolokia-agent", metavar="PATH",
                      help="Jolokia jvmtiAgentLoad 使用的 agent jar 路径")
 
+    v14 = p.add_argument_group("v14 新能力")
+    v14.add_argument("--gui", action="store_true",
+                     help="启动图形界面（Tkinter，命令行模式完整保留）")
+    v14.add_argument("--oob-server", metavar="URL",
+                     help="interactsh 兼容服务端，自动生成子域并轮询回连")
+    v14.add_argument("--oob-listen", metavar="ADDR",
+                     help="本地 OOB 信标监听，如 0.0.0.0:8888（内网自测）")
+    v14.add_argument("--auth-a", metavar="CRED",
+                     help="账号 A 的 Cookie 或 Header（越权对比）")
+    v14.add_argument("--auth-b", metavar="CRED",
+                     help="账号 B 的 Cookie 或 Header")
+    v14.add_argument("--login-url", metavar="URL", help="表单登录地址（自动维持会话）")
+    v14.add_argument("--login-data", metavar="BODY",
+                     help="登录表单体，含 {user}/{pass} 占位符")
+    v14.add_argument("--login-user", metavar="U", help="登录用户名")
+    v14.add_argument("--login-pass", metavar="P", help="登录口令")
+    v14.add_argument("--login-token-regex", metavar="RE",
+                     help="从登录响应提取令牌的正则（第 1 组）")
+    v14.add_argument("--db", metavar="FILE",
+                     help="SQLite 结果库（默认 ~/.webscanner/results.db）")
+    v14.add_argument("--resume", metavar="SCAN_ID",
+                     help="续跑：载入历史发现，已知项不再重复报")
+    v14.add_argument("--diff", dest="diff_scan", metavar="SCAN_ID",
+                     help="与历史扫描对比：新增与已修复")
+    v14.add_argument("--sarif", metavar="FILE",
+                     help="SARIF 2.1.0 报告（GitHub Code Scanning 可直接吃）")
+    v14.add_argument("--no-redact", dest="redact", action="store_false",
+                     help="报告不脱敏证据（默认脱敏）")
+    v14.add_argument("--render", action="store_true",
+                     help="Playwright 渲染爬虫（需 pip install playwright）")
+    v14.add_argument("--new-module", metavar="NAME",
+                     help="生成模块脚手架 modules/NAME.py 后退出")
+    v14.add_argument("--broker", metavar="URL",
+                     help="分布式队列，如 redis://127.0.0.1:6379/0")
+    v14.add_argument("--worker", action="store_true",
+                     help="以 worker 模式消费 --broker 队列")
+    v14.add_argument("--enqueue", metavar="FILE",
+                     help="把目标文件投递进队列后退出")
+
     misc = p.add_argument_group("运行模式")
     misc.add_argument("--config", metavar="FILE", help="从 scanner.cfg 读取默认参数")
     misc.add_argument("-r", "--input-request", metavar="FILE",
@@ -167,6 +206,8 @@ def parse_args():
     misc.add_argument("-f", "--targets", metavar="FILE", help="批量扫描目标文件（每行一个）")
     misc.add_argument("--concurrency", type=int, default=3, help="批量扫描并发目标数（默认 3）")
     misc.add_argument("--web", action="store_true", help="启动 Web UI（Flask）")
+    misc.add_argument("--stats", action="store_true",
+                      help="输出自检信息（模块数 / 规则数 / 分类数）后退出")
     misc.add_argument("-y", "--yes", action="store_true", help="跳过授权确认（自动化用）")
 
     return p.parse_args()
@@ -214,6 +255,22 @@ def build_config(args, target: str) -> ScanConfig:
     ov("exploit_cmd", args.exploit_cmd); ov("jwt_wordlist", args.jwt_wordlist)
     ov("dump_limit", args.dump_limit)
 
+    # v14: OOB 信标 / 双账号 / 登录 / 库 / 分布式
+    ov("oob_server", args.oob_server); ov("oob_listen", args.oob_listen)
+    ov("auth_a", args.auth_a); ov("auth_b", args.auth_b)
+    ov("login_url", args.login_url); ov("login_data", args.login_data)
+    ov("login_user", args.login_user); ov("login_pass", args.login_pass)
+    ov("login_token_regex", args.login_token_regex)
+    ov("db_path", args.db); ov("resume", args.resume)
+    ov("diff_scan", args.diff_scan); ov("sarif_out", args.sarif)
+    ov("broker", args.broker)
+    if args.render:      cfg.render = True
+    if args.redact is False: cfg.redact = False
+    if args.worker:      cfg.worker = True
+    if getattr(args, "login_url", None):
+        from core.login import apply_login
+        apply_login(cfg)
+
     # v13 服务级利用 / 会话导出
     ov("redis_target", list(args.redis) if args.redis else None)
     ov("redis_webroot", args.redis_webroot); ov("redis_ssh_key", args.redis_ssh_key)
@@ -254,7 +311,8 @@ def build_config(args, target: str) -> ScanConfig:
         # 快速模式：跳过耗时/重型的模块（含 v13 的服务级利用）
         skip |= {"ports", "dirbust", "lfi", "subdomain", "log4shell",
                  "redis", "mysql", "tomcat", "activemq", "jolokia",
-                 "nacos", "solr", "es"}
+                 "nacos", "solr", "es", "docker", "k8s", "ssh", "smb",
+                 "reuse", "mysql", "poc"}
     cfg.skip = skip
     return cfg
 
@@ -275,23 +333,112 @@ def authorize(target: str, assume_yes: bool) -> bool:
     return ans in ("y", "yes")
 
 
+def _redact_findings(result, enabled=True):
+    """报告落盘前把证据里的密码/令牌/PII 抹掉（--no-redact 关闭）。
+
+    只改 evidence，不动 detail/url；返回快照供调用方还原，
+    避免影响后续的 diff / 数据库写入。
+    """
+    if not enabled:
+        return []
+    from utils.report import _redact_text
+    saved = []
+    for f in result.findings:
+        saved.append((f, f.evidence))
+        f.evidence = _redact_text(str(f.evidence or ""))
+    return saved
+
+
+def _restore_findings(saved):
+    for f, evidence in saved:
+        f.evidence = evidence
+
+
 def save_reports(cfg: ScanConfig, result, suffix: str = ""):
     def path(base):
         if not base or not suffix:
             return base
         stem, ext = os.path.splitext(base)
         return f"{stem}_{suffix}{ext}"
-    if cfg.json_out: save_json(result, path(cfg.json_out))
-    if cfg.html_out: save_html(result, path(cfg.html_out))
-    if cfg.md_out:   save_markdown(result, path(cfg.md_out))
-    if cfg.csv_out:  save_csv(result, path(cfg.csv_out))
-    if cfg.auto_report and not any([cfg.json_out, cfg.html_out, cfg.md_out, cfg.csv_out]):
-        auto = f"report_{suffix or datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
-        save_html(result, auto)
+    saved = _redact_findings(result, getattr(cfg, "redact", True))
+    try:
+        if cfg.json_out: save_json(result, path(cfg.json_out))
+        if cfg.html_out: save_html(result, path(cfg.html_out))
+        if cfg.md_out:   save_markdown(result, path(cfg.md_out))
+        if cfg.csv_out:  save_csv(result, path(cfg.csv_out))
+        if getattr(cfg, "sarif_out", None):
+            save_sarif(result, path(cfg.sarif_out),
+                       redact=getattr(cfg, "redact", True))
+        if cfg.auto_report and not any([cfg.json_out, cfg.html_out, cfg.md_out,
+                                        cfg.csv_out, getattr(cfg, "sarif_out", None)]):
+            auto = f"report_{suffix or datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
+            save_html(result, auto)
+    finally:
+        _restore_findings(saved)
     store = getattr(result, "store", None)
     if cfg.session_out and store is not None:
         store.save(path(cfg.session_out) or cfg.session_out)
         log("INFO", f"战利品已导出: {cfg.session_out}（{store.summary_line()}）")
+
+
+def _print_stats():
+    """自检：模块数 / 规则数 / 分类数 / 登记缺失。"""
+    from core import registry
+    from core.categories import ALL as CATEGORIES
+
+    scanners = registry.all_scanners()
+    missing_order, missing_display = registry.missing_meta()
+    names = [getattr(c, "name", c.__name__) for c in scanners]
+    passive = sum(1 for c in scanners if getattr(c, "passive", False))
+    raw(f"{__tool_version__} 自检")
+    raw(f"  模块     : {len(scanners)}（被动 {passive}）")
+    raw(f"  规则/签名: {registry.checks_total()}")
+    raw(f"  分类     : {len(CATEGORIES)}")
+    raw(f"  规则表   : {len(registry.PAYLOAD_TABLE)} 个模块登记")
+    raw(f"  执行顺序 : {', '.join(names[:8])} ...")
+    if missing_order or missing_display:
+        raw(f"  {Colors.YELLOW}未登记 ORDER: {missing_order}{Colors.RESET}")
+        raw(f"  {Colors.YELLOW}未登记 DISPLAY: {missing_display}{Colors.RESET}")
+    else:
+        raw("  登记完整 : ORDER / DISPLAY 均无遗漏")
+    try:
+        from core.chains import CHAIN_RULES
+        raw(f"  攻击链   : {len(CHAIN_RULES)} 条")
+    except Exception:
+        pass
+
+
+def _print_diff(d: dict):
+    """打印与历史扫描的差异（新增 / 已修复）。"""
+    raw(f"{Colors.BOLD}▶ 与历史扫描对比{Colors.RESET}")
+    raw(f"  新增 {len(d['added'])} 项 | 已修复 {len(d['fixed'])} 项 "
+        f"| 持续存在 {d['same']} 项")
+    for item in d["added"][:10]:
+        raw(f"  {Colors.RED}+ [{item['severity']}] {item['category']} "
+            f"{item['detail'][:60]}{Colors.RESET}")
+    for item in d["fixed"][:10]:
+        raw(f"  {Colors.GREEN}- [{item['severity']}] {item['category']} "
+            f"{item['detail'][:60]}{Colors.RESET}")
+    raw("")
+
+
+def _persist(cfg: ScanConfig, result):
+    """把结果写入 SQLite；--diff 时同步输出差异。"""
+    from core import db as results_db
+    try:
+        store = results_db.open_db(cfg.db_path or results_db.default_path())
+    except Exception as e:                        # noqa: BLE001
+        log("WARN", f"结果库打开失败: {e}")
+        return
+    try:
+        if cfg.diff_scan:
+            _print_diff(store.diff(cfg.diff_scan, result))
+        scan_id = store.save(result)
+        log("INFO", f"结果已入库: scan_id={Colors.BOLD}{scan_id}{Colors.RESET}"
+                    f"（{store.path}）")
+        log("INFO", f"续跑参数: --resume {scan_id} / --diff {scan_id}")
+    finally:
+        store.close()
 
 
 def safe_host(target: str) -> str:
@@ -321,6 +468,8 @@ def run_single(args):
     raw(f"\n{Colors.PURPLE}{'─'*55}{Colors.RESET}")
     print_terminal(result)
     save_reports(cfg, result)
+    if cfg.db_path or cfg.diff_scan:
+        _persist(cfg, result)
     colors.close()
 
 
@@ -372,6 +521,39 @@ def main():
         except ValueError as e:
             print(f"[!] {e}")
             sys.exit(1)
+        return
+
+    if getattr(args, "stats", False):
+        _print_stats()
+        return
+
+    if getattr(args, "new_module", None):
+        from core.scaffold import checklist, create_module
+        try:
+            path = create_module(args.new_module)
+        except ValueError as e:
+            raw(f"{Colors.RED}[!] {e}{Colors.RESET}")
+            sys.exit(1)
+        raw(f"{Colors.GREEN}[+] 已生成模块脚手架: {path}{Colors.RESET}")
+        raw(checklist(args.new_module, os.path.basename(path)[:-3]
+                      .replace("_", " ").title().replace(" ", "") + "Scanner"))
+        return
+
+    if getattr(args, "worker", False):
+        from core.distributed import worker as _worker
+        _worker(args.broker or "redis://127.0.0.1:6379/0")
+        return
+
+    if getattr(args, "enqueue", None):
+        from core.distributed import enqueue as _enqueue, queue_len as _qlen
+        broker = args.broker or "redis://127.0.0.1:6379/0"
+        n = _enqueue(broker, load_targets(args.enqueue), threads=args.threads or 10)
+        raw(f"{Colors.GREEN}[+] 已投递 {n} 个目标（队列长度 {_qlen(broker)}）{Colors.RESET}")
+        return
+
+    if getattr(args, "gui", False):
+        from gui.app import main as gui_main
+        gui_main()
         return
 
     if args.list_pocs:

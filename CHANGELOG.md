@@ -1,5 +1,73 @@
 # 更新日志
 
+## v14.0.0 (feature)
+
+**图形界面 + 工程化底座**：从「一个能打的脚本」变成「装得下、跑得久、看得懂」的工具——
+同一份代码既有 Tkinter 桌面端也有纯命令行；模块自动注册、结果能入库续跑、报告能进 CI。
+
+### 🖥 图形界面（跨平台，CLI 保留）
+
+- 新增 `gui/app.py`（Tkinter，标准库，零新增依赖）：目标/线程/速率/深度/超时、利用开关、
+  PoC 选项、输出目录、Authorization 勾选；`开始扫描/停止/打开报告目录`；
+  日志区实时滚动；扫描结束展示评分/等级/请求数，并可一键打开 HTML 报告。
+- 入口：`python main.py --gui`；`gui.main(cfg_defaults)` 也接受 dict/ScanConfig，
+  便于从 CLI 或脚本带入参数。`--web`（Flask）与纯 CLI 模式均保留。
+
+### 🧱 工程化底座
+
+- **模块自注册**：新增 `core/registry.py`（ORDER/DISPLAY/PAYLOAD_TABLE + `modules.__all__` 发现），
+  `core/engine.py` 从 291 行硬编码瘦身到静态委托；`--stats` 输出模块数/规则数/登记遗漏。
+- **分类常量化**：新增 `core/categories.py`，79 个分类 + 别名归并（`"SQL注入"`→`"SQL 注入"`）
+  + OWASP Top 10 映射；`Finding` 写入时统一归并，修掉 v13 攻击链规则静默失效的问题。
+- **统一响应指纹**：`core/scanner.py` 新增 `Snapshot` / `normalize_body` / `body_similarity` /
+  `snapshot()`，软 404 判定改为「归一丝相似度 + 长度差 + 标题命中」，跨模块共享。
+- **结果聚合**：`ScanResult.aggregated()` 按 (分类/等级/结论) 合并，报告单列聚合视图。
+- **脚手架**：`--new-module NAME` 生成 `modules/<name>.py` 骨架并提示注册位置。
+- **配置补齐**：`configfile` 映射从 17 键扩到 30 键（含 poc_*、scope、输出、布尔解析与下限校验）。
+
+### 📦 平台能力
+
+- **结果库**：`core/db.py`（SQLite，默认 `~/.webscanner/results.db`）——
+  `--db` 入库、`--resume SCAN_ID` 载入历史去重、`--diff SCAN_ID` 输出新增/已修复。
+- **SARIF 2.1.0**：`--sarif out.sarif`，带 ruleId/level/properties（severity/confidence/owasp），
+  可直接接 GitHub Code Scanning；`--redact/--no-redact` 控制证据脱敏（密码/令牌/PII）。
+- **OOB 回连**：`core/oob.py` 自带 HTTP 信标（`--oob-listen`）或 interactsh（`--oob-server`）；
+  Log4Shell 命中回连即 CRITICAL「确认」，否则保持「已发送」口径。
+- **无头渲染**：`core/render.py`（Playwright 可选），`--render` 让 SPA 链接在渲染后再爬。
+- **分布式**：`core/distributed.py`（Redis 可选），`--enqueue FILE --broker URL` 投递、
+  `--worker` 消费执行并回传结果。
+- **登录会话**：`core/login.py`，`--login-url/--login-data/--login-user/--login-pass`，
+  支持从响应提取 token 并写入 `Authorization`。
+- **双账号越权**：`--auth-a/--auth-b`；新增 `modules/authz.py`（水平越权 0.95 相似度、
+  权限倒置 401/403→200）与 `modules/apispec.py`（Swagger/OpenAPI 解析后逐端点匿名重放）。
+
+### 🔐 新增服务级模块（5 个）
+
+- **Docker Engine**（modules/docker_exploit.py）：/version 匿名可读 → CRITICAL；
+  Privileged/Binds 逃逸面 → HIGH；`/containers/create` 可受理 → HIGH（201 时立即清理）。
+- **Kubernetes**（modules/k8s_exploit.py）：6443 apiserver（secrets 可列 → CRITICAL）、
+  10250 kubelet `/pods` 匿名可读 → CRITICAL、10255 只读端口 → HIGH。
+- **SSH**（modules/ssh_exploit.py）：banner 与弱算法识别；paramiko 可用且开利用时做 10×12 口令
+  验证，命中落 `store.add_cred`。
+- **SMB**（modules/smb_exploit.py）：手写 SMB2 NEGOTIATE/NetBIOS 会话请求解析方言；
+  SecurityMode 允许 NTLM 中继 → MEDIUM；impacket 可用时做口令验证。
+- **凭据复用**（modules/reuse.py）：把前面拿到的凭据在 22/3306/6379/5432/8080/9200 上重放，
+  先做无凭据基线避免把「本来就不鉴权」误判成复用命中。
+
+### 🩹 修复
+
+- `modules/upload.py` 增补两段式链（.htaccess 改解析规则 + .wvs shell）、.phar、.user.ini。
+- `core/poc_engine.py` 支持 `raw` 多请求与 `req-condition`（按序发完再判定，可引用 `status_code_1`）。
+- `main.py` 清理 v13 遗留的重复分支；`--fast` 跳过集合补齐 v13/v14 重型模块。
+- `poc_engine._do_request` 统一走 `request_method`，非 POST 方法不再被降级成 GET。
+
+### ✅ 质量
+
+- 单元测试 66 → 82：新增 registry/categories/snapshot/db/SARIF/redact/scaffold/OOB
+  以及 Docker/K8s/SSH/SMB/复用/API 规范/越权/登录的覆盖。
+- `py -m pytest tests -q` → **82 passed**；`python -m compileall -q core modules utils gui webui main.py` 通过。
+- CI 矩阵：Ubuntu / macOS / Windows × Python 3.10 / 3.12 / 3.13 / 3.14。
+
 ## v13.0.0 (feature)
 
 **服务级利用 + 攻击链编排**：从「打 Web 漏洞」扩到「打整条基础设施」——Web 层找到的凭据/端口/文件

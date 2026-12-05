@@ -9,12 +9,14 @@ v4.0 改进：
 """
 import csv
 import json
+import re
 import html
 from datetime import datetime
 from core.colors import Colors, raw
 from core.result import ScanResult
 from core.version import __tool_version__
 from core import remediation
+from core.categories import owasp_of
 
 SEV_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 SEV_COLOR = {
@@ -66,6 +68,16 @@ def print_terminal(result: ScanResult):
             raw(f"  {line}")
         raw("")
 
+    groups = result.aggregated()
+    dup_groups = [g for g in groups if g["count"] > 1]
+    if dup_groups:
+        saved = sum(g["count"] for g in dup_groups) - len(dup_groups)
+        raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
+        for g in dup_groups[:15]:
+            more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
+            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
+        raw("")
+
     for sev in SEV_ORDER:
         items = result.by_severity(sev)
         if not items:
@@ -103,8 +115,10 @@ def save_json(result: ScanResult, path: str):
         "chains": getattr(result, "chains", []) or [],
         "loot": (getattr(result, "store", None).to_dict()
                  if getattr(result, "store", None) else {}),
+        "aggregated": result.aggregated(),
         "findings": [
-            {**f.to_dict(), "remediation": remediation.get(f.category)}
+            {**f.to_dict(), "owasp": owasp_of(f.category),
+             "remediation": remediation.get(f.category)}
             for f in result.findings
         ],
     }
@@ -156,6 +170,16 @@ def save_markdown(result: ScanResult, path: str):
         for line in store.summary(limit=20):
             lines.append(f"- {line}")
         lines.append("")
+    groups = result.aggregated()
+    dup_groups = [g for g in groups if g["count"] > 1]
+    if dup_groups:
+        saved = sum(g["count"] for g in dup_groups) - len(dup_groups)
+        raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
+        for g in dup_groups[:15]:
+            more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
+            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
+        raw("")
+
     for sev in SEV_ORDER:
         items = result.by_severity(sev)
         if not items:
@@ -202,6 +226,16 @@ def save_html(result: ScanResult, path: str):
 
     # 按严重程度分组的区块
     sections = ""
+    groups = result.aggregated()
+    dup_groups = [g for g in groups if g["count"] > 1]
+    if dup_groups:
+        saved = sum(g["count"] for g in dup_groups) - len(dup_groups)
+        raw(f"{Colors.DIM}聚合视图：{len(groups)} 组（合并了 {saved} 条重复命中）{Colors.RESET}")
+        for g in dup_groups[:15]:
+            more = f" 等 {len(g['urls'])} 个 URL" if len(g["urls"]) > 1 else ""
+            raw(f"  {Colors.DIM}[{g['severity']}] {g['category']} ×{g['count']}{Colors.RESET} {g['detail'][:60]}{more}")
+        raw("")
+
     for sev in SEV_ORDER:
         items = result.by_severity(sev)
         if not items:
@@ -348,3 +382,96 @@ def save_html(result: ScanResult, path: str):
     with open(path, "w", encoding="utf-8") as f:
         f.write(html_doc)
     raw(f"{Colors.GREEN}[+] HTML 报告已保存: {path}{Colors.RESET}")
+
+
+# ---------------------------------------------------------------- SARIF
+_SARIF_LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning",
+                "LOW": "note", "INFO": "note"}
+
+
+def _rule_name(category: str) -> str:
+    """分类名 -> SARIF 规则 id（ASCII，便于被 GitHub 归并）。"""
+    table = {
+        "SQL 注入": "sqli", "XSS": "xss", "SSRF": "ssrf", "XXE 注入": "xxe",
+        "文件包含": "lfi", "命令注入": "rce", "文件上传": "upload",
+        "路径穿越": "traversal", "开放重定向": "open-redirect",
+        "CRLF 注入": "crlf", "CSRF": "csrf", "CORS": "cors",
+        "安全头缺失": "missing-headers", "Cookie 安全": "insecure-cookie",
+        "SSL/TLS": "tls", "JWT 安全": "jwt", "敏感信息泄露": "secret-leak",
+        "文件暴露": "exposed-file", "目录枚举": "dir-listing",
+        "超级管理员提权": "privesc",
+    }
+    if category in table:
+        return table[category]
+    ascii_slug = "".join(ch if ch.isascii() and ch.isalnum() else "-"
+                         for ch in category).strip("-").lower()
+    return ascii_slug or "finding"
+
+
+def save_sarif(result: ScanResult, path: str, redact: bool = True):
+    """导出 SARIF 2.1.0，可直接被 GitHub Code Scanning / DefectDojo 消化。"""
+    rules, seen = [], set()
+    results = []
+    for f in result.findings:
+        rid = _rule_name(f.category)
+        if rid not in seen:
+            seen.add(rid)
+            rules.append({
+                "id": rid,
+                "name": rid.replace("-", " ").title().replace(" ", ""),
+                "shortDescription": {"text": f.category},
+                "fullDescription": {"text": remediation.get(f.category) or f.category},
+                "helpUri": "https://github.com/huocai250/Webscanner",
+                "properties": {"tags": ["security", owasp_of(f.category) or "web"],
+                               "precision": "high" if f.confidence == "确认" else "medium"},
+            })
+        loc = {"physicalLocation": {"artifactLocation": {"uri": f.url or result.target}}}
+        msg = f.detail
+        if f.evidence:
+            msg += " | 证据: " + (_redact_text(str(f.evidence)[:200]) if redact
+                                        else str(f.evidence)[:200])
+        results.append({
+            "ruleId": rid,
+            "level": _SARIF_LEVEL.get(f.severity, "note"),
+            "message": {"text": msg},
+            "locations": [loc],
+            "properties": {"severity": f.severity, "confidence": f.confidence,
+                           "category": f.category, "owasp": owasp_of(f.category)},
+        })
+    doc = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "WebVulnScanner", "informationUri":
+                                "https://github.com/huocai250/Webscanner",
+                                "version": __tool_version__.split("v")[-1],
+                                "rules": rules}},
+            "results": results,
+            "properties": {"target": result.target, "riskScore": result.risk_score(),
+                           "riskGrade": result.risk_grade()},
+        }],
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False, indent=2)
+    raw(f"{Colors.GREEN}[+] SARIF 报告已保存: {path}{Colors.RESET}")
+    return path
+
+
+_MASK_PATTERNS = [
+    (re.compile(r"(?i)(password|passwd|pwd|secret|token|apikey|api_key|access_key)"
+                r"(\s*[=:]\s*)([^\s&;'\"]{3,})"), r"\1\2***"),
+    (re.compile(r"\b[A-Za-z0-9]{28,}\b"), "***"),
+    (re.compile(r"\b1[3-9]\d{9}\b"), "1**********"),
+    (re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]{2,}\b"), "***@***"),
+]
+
+
+def _redact_text(text: str) -> str:
+    """把凭据类内容抹掉（报告会被转发、贴群）。"""
+    out = text
+    for pat, rep in _MASK_PATTERNS:
+        try:
+            out = pat.sub(rep, out)
+        except Exception:
+            continue
+    return out

@@ -5,7 +5,10 @@ v4.0: 增加自动去重、风险评分、置信度字段
 """
 import threading
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import Dict, List, Optional
+
+from core.categories import INFO_CATEGORIES as _INFO_CATEGORIES
+from core.categories import normalize as _normalize
 
 
 # 各等级用于风险评分的权重
@@ -33,9 +36,8 @@ CONFIDENCE_FACTOR = {
 
 # 配置类/提示类类别：噪声大、单点危害低，整体打折
 INFO_CATEGORY_FACTOR = 0.25
-INFO_CATEGORIES = {
-    "安全头缺失", "信息泄露", "信息收集", "Cookie 安全", "配置提示",
-}
+# v14: 分类唯一事实来源在 core/categories.py
+INFO_CATEGORIES = set(_INFO_CATEGORIES)
 
 # 单类别在总分中的上限
 PER_CATEGORY_CAP = 30
@@ -44,7 +46,7 @@ PER_CATEGORY_CAP = 30
 class Finding:
     def __init__(self, category: str, severity: str, detail: str,
                  evidence: str = "", url: str = "", confidence: str = "确认"):
-        self.category = category
+        self.category = _normalize(category)
         self.severity = severity.upper()
         self.detail = detail
         self.evidence = evidence
@@ -138,14 +140,15 @@ class ScanResult:
         return sorted(items, key=lambda f: (f.category, f.url))
 
     def risk_score(self) -> int:
-        """0–100 的综合风险评分（置信度折算 + 类别封顶 + 配置类打折）。"""
+        """0–100 的综合风险评分（聚合去重 + 置信度折算 + 类别封顶 + 配置类打折）。"""
         per_cat: Dict[str, float] = {}
-        for f in self.findings:
-            weight = SEVERITY_WEIGHT.get(f.severity, 0)
+        for g in self.aggregated():
+            weight = SEVERITY_WEIGHT.get(g["severity"], 0)
             if weight <= 0:
                 continue
-            weight *= CONFIDENCE_FACTOR.get(f.confidence, 1.0)
-            per_cat[f.category] = per_cat.get(f.category, 0.0) + weight
+            weight *= CONFIDENCE_FACTOR.get(g["confidence"], 1.0)
+            cat = g["category"]
+            per_cat[cat] = per_cat.get(cat, 0.0) + weight
 
         total = 0.0
         for cat, score in per_cat.items():
@@ -154,6 +157,33 @@ class ScanResult:
                 score *= INFO_CATEGORY_FACTOR
             total += score
         return int(min(100, round(total)))
+
+    def aggregated(self) -> List[Dict]:
+        """按（分类, 等级, 描述）聚合，附带命中 URL 列表。
+
+        目录枚举扫出 30 个备份文件、模块跨 URL 命中的同一类漏洞，
+        在原始 findings 里各占一条；报告与评分都该看聚合视角。
+        """
+        groups: Dict[tuple, Dict] = {}
+        for f in self.findings:
+            key = (f.category, f.severity, f.detail)
+            g = groups.get(key)
+            if g is None:
+                groups[key] = {
+                    "category": f.category, "severity": f.severity,
+                    "detail": f.detail, "evidence": f.evidence,
+                    "confidence": f.confidence,
+                    "urls": [f.url] if f.url else [],
+                    "count": 1,
+                }
+            else:
+                g["count"] += 1
+                if f.url and f.url not in g["urls"]:
+                    g["urls"].append(f.url)
+        order = {s: i for i, s in enumerate(self.SEVERITY_ORDER)}
+        return sorted(groups.values(),
+                      key=lambda g: (order.get(g["severity"], 9),
+                                     g["category"], g["detail"]))
 
     def risk_grade(self) -> str:
         score = self.risk_score()

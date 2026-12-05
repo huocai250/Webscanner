@@ -19,6 +19,7 @@ from modules.csp            import CSPScanner, CookieScanner
 from modules.wellknown      import WellKnownScanner
 from modules.takeover       import TakeoverScanner
 from modules.apidocs        import APIDocsScanner
+from modules.apispec        import APISpecScanner
 from modules.websocket      import WebSocketScanner
 from modules.sourcecode     import SourceDisclosureScanner, DebugEndpointScanner
 from modules.deserial       import DeserializationScanner
@@ -53,6 +54,7 @@ from modules.ssrf           import SSRFScanner
 from modules.log4shell      import Log4ShellScanner
 from modules.upload         import UploadScanner
 from modules.logpoison      import LogPoisonScanner
+from modules.authz          import AuthzScanner
 from modules.redis_exploit  import RedisExploitScanner
 from modules.mysql_exploit  import MySQLExploitScanner
 from modules.tomcat_exploit import TomcatExploitScanner
@@ -61,6 +63,11 @@ from modules.jolokia_exploit import JolokiaExploitScanner
 from modules.nacos_exploit  import NacosExploitScanner
 from modules.solr_exploit   import SolrExploitScanner
 from modules.es_exploit     import ElasticsearchExploitScanner
+from modules.docker_exploit import DockerScanner
+from modules.k8s_exploit    import K8sScanner
+from modules.ssh_exploit    import SSHScanner
+from modules.smb_exploit    import SMBScanner
+from modules.reuse          import ReuseScanner
 from modules.subdomain      import SubdomainScanner
 from modules.ports          import PortScanner
 from modules.dirbust        import DirBuster
@@ -71,6 +78,7 @@ __all__ = [
     "PIIScanner", "JSSecretScanner", "ExposureScanner", "TemplateScanner",
     "MisconfigScanner", "FrontendScanner", "DOMXSSScanner", "CSPScanner",
     "CookieScanner", "WellKnownScanner", "TakeoverScanner", "APIDocsScanner",
+    "APISpecScanner",
     "PoCScanner",
     "WebSocketScanner", "SourceDisclosureScanner", "DebugEndpointScanner",
     "DeserializationScanner", "SessionScanner", "SensitiveCacheScanner",
@@ -83,9 +91,10 @@ __all__ = [
     "XPathInjectionScanner", "XSSScanner", "SSIScanner", "ProtoPollutionScanner",
     "ELInjectionScanner", "LFIScanner", "PHPWrapperScanner", "PathTraversalScanner",
     "XXEScanner", "SSRFScanner", "Log4ShellScanner", "UploadScanner",
-    "LogPoisonScanner", "RedisExploitScanner", "MySQLExploitScanner",
+    "LogPoisonScanner", "AuthzScanner", "RedisExploitScanner", "MySQLExploitScanner",
     "TomcatExploitScanner", "ActiveMQExploitScanner", "JolokiaExploitScanner",
     "NacosExploitScanner", "SolrExploitScanner", "ElasticsearchExploitScanner",
+    "DockerScanner", "K8sScanner", "SSHScanner", "SMBScanner", "ReuseScanner",
     "SubdomainScanner",
     "PortScanner", "DirBuster",
 ]

@@ -25,6 +25,13 @@ class Crawler(BaseScanner):
             return
 
         log("INFO", f"爬取站点 (最多 {cfg.max_urls} 个页面, 深度 {cfg.max_depth})...")
+        # v14: --render 时先用无头浏览器取一次渲染后的 DOM（SPA 链接才能被发现）
+        renderer = None
+        try:
+            from core.render import make_renderer
+            renderer = make_renderer(cfg)
+        except Exception as e:                    # noqa: BLE001
+            log("WARN", f"渲染器初始化失败: {e}")
         seed = self.config.normalized_target()
         queue = deque([(seed, 0)])
         visited = set()
@@ -43,13 +50,22 @@ class Crawler(BaseScanner):
             page_count += 1
 
             self._register_url(norm)
-            self._register_forms(r.text, norm)
+            html = r.text
+            if renderer is not None and depth == 0:
+                rendered = renderer.html(norm)
+                if rendered and len(rendered) > len(html):
+                    log("INFO", f"渲染后 DOM {len(rendered)} 字节"
+                                f"（静态 {len(html)} 字节）")
+                    html = rendered
+            self._register_forms(html, norm)
 
             if depth < cfg.max_depth:
-                for link in extract_links(r.text, norm):
+                for link in extract_links(html, norm):
                     if link not in visited:
                         queue.append((link, depth + 1))
 
+        if renderer is not None:
+            renderer.close()
         log("OK", f"爬取完成：{page_count} 个页面，"
                   f"{len(self.ctx.injection_points)} 个注入点")
         self.ctx.result.add("信息收集", "INFO",

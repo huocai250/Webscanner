@@ -116,6 +116,28 @@ class ScanConfig:
     parallel: bool = False              # 被动模块并行执行
     chains: bool = True                 # 是否组装攻击链
 
+    # ---- v14 ----
+    auth_a: str | None = None           # 账号 A 的 Cookie/Header（"k=v; k2=v2" 或 "Header: v"）
+    auth_b: str | None = None           # 账号 B，用于越权对比
+    login_url: str | None = None        # 表单登录地址（自动维持登录态）
+    login_data: str | None = None       # 登录表单体："user={u}&pass={p}"
+    login_user: str | None = None
+    login_pass: str | None = None
+    login_token_regex: str | None = None  # 从登录响应提取 token 的正则（第 1 组）
+    oob_server: str | None = None       # interactsh 兼容服务端，如 http://127.0.0.1:8088
+    oob_listen: str | None = None       # 本地信标监听地址，如 0.0.0.0:5353（内网自测）
+    render: bool = False                # Playwright 渲染爬虫（需 pip install playwright）
+    db_path: str | None = None          # SQLite 结果库路径
+    resume: str | None = None           # 续跑指定 scan_id
+    diff_scan: str | None = None        # 与指定 scan_id 对比（新增/已修复）
+    sarif_out: str | None = None        # SARIF 导出路径
+    redact: bool = True                 # 报告中的凭据/个人数据统一脱敏
+    reuse_ports: str = "22,3306,6379,5432,8080,9200"  # 凭据复用目标端口
+    proxy_workers: int = 3              # 分布式 worker 并发
+    broker: str | None = None           # 分布式队列，如 redis://127.0.0.1:6379/0
+    worker: bool = False                # 以 worker 模式消费队列
+    enqueue_targets: str | None = None  # 把目标文件投递到队列后退出
+
     # 跳过模块（模块 name 集合）
     skip: set = field(default_factory=set)
 

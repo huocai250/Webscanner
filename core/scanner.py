@@ -9,7 +9,10 @@ v4.0 改进：
   - 基线响应缓存，避免重复抓取首页
 """
 import random
+import re
 import threading
+from dataclasses import dataclass, field
+
 import requests
 import urllib3
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,11 +20,63 @@ from typing import Callable, Iterable, List, Optional
 
 from core.config import ScanConfig, USER_AGENTS
 from core.result import ScanResult
+from core.oob import build_oob
 from core.store import SessionStore
 from core.colors import log
 from utils.ratelimit import RateLimiter, polite_delay
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+@dataclass
+class Snapshot:
+    """响应指纹（v14）：各模块共享，避免反复拉同一个 URL。"""
+    url: str
+    status: int
+    length: int
+    text: str
+    headers: dict = field(default_factory=dict)
+    title: str = ""
+    digest: str = ""
+
+    def contains(self, needle: str) -> bool:
+        return needle.lower() in (self.text or "").lower()
+
+
+_DIGITS = re.compile(r"\d+")
+_SPACES = re.compile(r"\s+")
+
+
+def normalize_body(text: str, limit: int = 4000) -> str:
+    """归一化正文：小写、压缩空白、数字折成 0。
+
+    用于软 404 判定与页面相似度：时间戳/随机 token/计数器
+    都会让两个“同一页面”的文本不同，先归一再比。
+    """
+    text = (text or "")[:limit].lower()
+    text = _DIGITS.sub("0", text)
+    return _SPACES.sub(" ", text).strip()
+
+
+def body_similarity(a: str, b: str) -> float:
+    """归一化后的快速相似度（0~1）。"""
+    import difflib
+    return difflib.SequenceMatcher(None, normalize_body(a), normalize_body(b)).quick_ratio()
+
+
+def make_snapshot(url: str, resp) -> Optional[Snapshot]:
+    if resp is None:
+        return None
+    text = resp.text or ""
+    title = ""
+    m = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+    if m:
+        title = m.group(1).strip()[:120]
+    import hashlib
+    digest = hashlib.md5(normalize_body(text, 8000).encode("utf-8", "replace")).hexdigest()
+    return Snapshot(url=url, status=resp.status_code, length=len(text), text=text,
+                    headers={k.lower(): v for k, v in resp.headers.items()},
+                    title=title, digest=digest)
 
 
 def build_session(cfg: ScanConfig) -> requests.Session:
@@ -81,6 +136,9 @@ class ScanContext:
 
         # 幂等路径探测响应缓存（exposure/dirbust/apidocs/templates 共享，避免重复请求）
         self.probe_cache: dict = {}
+        # v14: 响应指纹缓存（URL -> Snapshot），全模块共享
+        self._snap: dict = {}
+        self._snap_lock = threading.Lock()
         self._probe_lock = threading.Lock()
 
         # 软 404 校准（跨模块共享；基于相似度而非精确长度，降低误报/漏报）
@@ -95,6 +153,8 @@ class ScanContext:
 
         # 会话级战利品仓库（v13）：凭据、令牌、读取的文件、Shell、端点
         self.store = SessionStore()
+        # v14: 带外回连信标（--oob-server / --oob-listen）
+        self.oob = build_oob(config)
 
     # ---- 会话 --------------------------------------------------------
     def thread_session(self) -> requests.Session:
@@ -271,19 +331,43 @@ class BaseScanner:
             log("INFO", f"检测到软 404（不存在路径返回 {statuses}），启用相似度过滤")
 
     def is_soft404(self, resp) -> bool:
-        """判断响应是否疑似软 404（与校准样本高度相似）。"""
+        """判断响应是否疑似软 404。
+
+        v14 改为三重判定：归一化后的文本相似度、长度近似且标题相同。
+        时间戳/随机 token 先被 normalize_body 抹平，动态页面不再被当成软 404。
+        """
         s = self.ctx.soft404
         if not resp or not s:
             return False
         if resp.status_code not in s["statuses"]:
             return False
-        body = (resp.text or "")[:2000]
-        import difflib
+        body = resp.text or ""
+        title = ""
+        m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+        if m:
+            title = m.group(1).strip()[:120]
         for sample in s["samples"]:
-            # quick_ratio 足够快；>0.9 视为与软 404 页几乎一致
-            if difflib.SequenceMatcher(None, body, sample).quick_ratio() > 0.9:
+            if body_similarity(body, sample) > 0.88:
                 return True
+            if len(body) and abs(len(body) - len(sample)) <= max(32, int(len(sample) * 0.02)):
+                if title and sample and title.lower() in normalize_body(sample):
+                    return True
         return False
+
+    def snapshot(self, url: str = None, force: bool = False) -> Optional[Snapshot]:
+        """获取响应指纹（带跨模块缓存）。
+
+        相比直接 self.get()，同一 URL 在一次扫描中只拉一次；
+        后续判断用 status/length/digest/标题，不再重复下载正文。
+        """
+        url = url or self.target
+        with self.ctx._snap_lock:
+            if not force and url in self.ctx._snap:
+                return self.ctx._snap[url]
+        snap = make_snapshot(url, self.get(url))
+        with self.ctx._snap_lock:
+            self.ctx._snap[url] = snap
+        return snap
 
     def map(self, fn: Callable, items: Iterable, workers: int = None) -> List:
         """并发对 items 执行 fn，返回非 None 结果列表。"""

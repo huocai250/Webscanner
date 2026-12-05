@@ -1,4 +1,4 @@
-# WebVulnScanner v13.0
+# WebVulnScanner v14.0
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -10,7 +10,22 @@
 
 ---
 
-## ✨ v13.0 亮点
+## ✨ v14.0 亮点
+
+| 能力 | 说明 |
+|---|---|
+| **图形界面（新增）** | `python main.py --gui` 启动 Tkinter 桌面端（Windows / Linux / macOS 同一份代码，不需要浏览器）；纯命令行模式完整保留 |
+| **自注册与自检** | 模块由 `core/registry.py` 统一发现，`--stats` 看模块数/规则数/登记遗漏；`--new-module NAME` 生成模块骨架 |
+| **分类常量化** | 79 个分类收归 `core/categories.py`，带别名归并与 OWASP Top 10 映射 |
+| **结果库与对比** | SQLite 入库（`--db`）、`--resume SCAN_ID` 续跑去重、`--diff SCAN_ID` 输出新增/已修复 |
+| **SARIF + 脱敏** | `--sarif out.sarif` 直接喂给 GitHub Code Scanning / DefectDojo；报告自动抹掉密码/令牌/PII（`--no-redact` 关闭） |
+| **OOB 回连确认** | 自带 HTTP 信标（`--oob-listen 0.0.0.0:8888`）或接 interactsh（`--oob-server`），Log4Shell 从「已发送」变成「确认回连」 |
+| **双账号越权与 API 规范** | `--auth-a/--auth-b` 带两份凭据对比响应；Swagger/OpenAPI 解析后逐端点重放查未授权 |
+| **服务扩展** | Docker API 未授权 / K8s kubelet+apiserver / SSH·SMB 弱口令 / 凭据复用（5 个新模块） |
+| **平台能力** | 无头渲染 `--render`（Playwright 可选）、分布式 `--broker/--worker/--enqueue`（Redis 可选）、登录会话维持 `--login-url` |
+| **80 个模块** | 检测 + 利用一体，`--no-exploit` 一键退回纯检测 |
+
+### v13.0 已有能力
 
 | 能力 | 说明 |
 |---|---|
@@ -65,6 +80,24 @@ python main.py https://example.com -y --parallel --session-out loot.json
 # 直接打服务（不经过 Web 入口）
 python main.py https://example.com --redis 10.0.0.5:6379 --redis-webroot /var/www/html
 python main.py https://example.com --mysql 10.0.0.6:3306 --mysql-webroot /var/www/html
+
+# 图形界面（Windows / Linux / macOS，不需要浏览器）
+python main.py --gui
+
+# 自检：模块数 / 规则数 / ORDER·DISPLAY 登记完整性
+python main.py --stats
+
+# 结果入库 + 下次续跑 / 对比新增与已修复
+python main.py https://example.com -y --db results.db
+python main.py https://example.com -y --resume <scan_id> --diff <scan_id>
+
+# SARIF（GitHub Code Scanning）+ OOB 信标
+python main.py https://example.com -y --sarif out.sarif --oob-listen 0.0.0.0:8888
+
+# 双账号越权 + 登录会话
+python main.py https://example.com -y --auth-a u1:p1 --auth-b u2:p2
+python main.py https://example.com -y --login-url https://example.com/login \
+  --login-data "user={user}&pass={pass}" --login-user admin --login-pass admin123
 
 # Web UI
 python main.py --web      # http://127.0.0.1:5000
@@ -133,7 +166,7 @@ python main.py -h --gen-payload gopher-cron --gen-host 10.0.0.5    # 只生成�
 
 ---
 
-## 🧩 模块总览（73 个）
+## 🧩 模块总览（80 个）
 
 | 分组 | 模块 |
 |---|---|
@@ -143,6 +176,8 @@ python main.py -h --gen-payload gopher-cron --gen-host 10.0.0.5    # 只生成�
 | **注入与漏洞** | SQL 注入（报错/布尔/时间/UNION 取数）、NoSQL、LDAP、XPath、XSS/SSTI、DOM XSS 静态分析、SSI 注入、EL/OGNL 表达式注入、LFI/命令注入、PHP 包装器、路径穿越、XXE、SSRF、CRLF 注入、邮件头注入、CSV 公式注入、HPP、原型链污染、开放重定向、缓存投毒、缓存欺骗、Log4Shell、日志投毒、JWT、GraphQL（含深度/DoS 面） |
 | **主动扫描** | 端口扫描（66 端口，30 个高危 + 带内验证）、目录枚举、文件上传 |
 | **服务级利用（v13）** | Redis 未授权、MySQL 弱口令、Tomcat Manager、ActiveMQ 文件写、Jolokia、Nacos、Solr 模板注入、Elasticsearch 未授权 |
+| **v14 新增** | API 规范驱动测试（Swagger/OpenAPI）、双账号越权对比、Docker Engine 未授权、K8s（kubelet + apiserver）、SSH 弱口令、SMB 弱口令、凭据复用 |
+| **PoC 引擎** | nuclei 兼容子集 + 8,600 模板 + 软 404 弱匹配守卫 + raw 多请求 |
 
 > 重型模块（`exposure` / `ports` / `dirbust` / `subdomain`）请求量较大，用 `--fast`、
 > `--skip <模块>` 或 `--max-requests N` 控制开销。启动时会显示实际加载的规则总量（10000+）。
@@ -218,7 +253,13 @@ requests:
 | PoC | `--poc`、`--poc-tags`、`--poc-severity`、`--poc-all`、`--poc-only`、`--pocs`、`--list-pocs` |
 | 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`--session-out`、`-q`、`--no-color` |
 | 模块控制 | `--skip`、`--fast`、`--templates`、`--plugins`、`--wordlist`、`--subdomain-wordlist` |
-| 运行模式 | `-y/--yes`、`--config`、`--web`、`-V/--version`、`--parallel`、`--no-chains`、`-r/--input-request`、`--scheme` |
+| 运行模式 | `-y/--yes`、`--config`、`--web`、`--gui`、`-V/--version`、`--parallel`、`--no-chains`、`-r/--input-request`、`--scheme` |
+| 图形/自检 | `--gui`、`--stats` |
+| 认证与会话 | `--auth-a`、`--auth-b`、`--login-url`、`--login-data`、`--login-user`、`--login-pass`、`--login-token-regex` |
+| 结果库 | `--db`、`--resume`、`--diff` |
+| 报告与隐私 | `--sarif`、`--redact`、`--no-redact` |
+| 平台能力 | `--render`、`--oob-server`、`--oob-listen`、`--broker`、`--worker`、`--enqueue` |
+| 扩展 | `--new-module NAME` |
 | 载荷生成 | `--gen-payload`、`--gen-cmd`、`--gen-chain`、`--gen-host`、`--gen-port` |
 
 完整说明 `python main.py -h`。
@@ -231,6 +272,9 @@ requests:
 - **JSON**：`-o out.json`，含 `meta`（版本、目标、耗时、请求数、评分）+ `findings`（每条带 `evidence`、`confidence`、`remediation`）
 - **HTML**：`--html report.html`，单文件、可直接发客户，含环形风险仪表与逐类修复建议
 - **Markdown / CSV**：`--md` / `--csv`（CSV 为 `utf-8-sig`，Excel 直接打开不乱码）
+- **SARIF 2.1.0**：`--sarif out.sarif`，每条结果带 `ruleId`、`level`、OWASP 标签与证据（默认脱敏）
+
+报告里的同类同证据项会先聚合再展开（`aggregated`）：30 个页面都缺 CSP 只得到一条「3 个地址」，而不是 30 条噪音。
 
 评分口径：`CRITICAL 25 / HIGH 12 / MEDIUM 4 / LOW 1 / INFO 0`，同类别封顶 30 分，
 「安全头缺失 / 信息泄露」这类配置项再打 0.25 折，避免一片低危把头号漏洞淹没。
@@ -267,7 +311,7 @@ python main.py https://example.com --config scanner.cfg
 ## 🧪 质量
 
 ```bash
-python -m pytest tests -q          # 66 passed
+python -m pytest tests -q          # 82 passed
 python -m compileall -q core modules utils webui main.py
 ```
 
@@ -280,10 +324,11 @@ CI（`.github/workflows/ci.yml`）：Ubuntu / macOS / Windows × Python 3.10 / 3
 
 ```
 core/      引擎、配置、结果、PoC 引擎、模板引擎、评分、批量、插件加载、攻击链、战利品仓库、原始请求解析
-modules/   73 个模块（每个文件一个类，继承 BaseScanner）
+modules/   80 个模块（每个文件一个类，继承 BaseScanner，由 registry 自动发现）
 pocs/      8600+ PoC 模板 + index.json 预构建索引
 templates/ 内置 YAML 签名模板
 utils/     HTTP 解析、限速、报告渲染
+gui/       Tkinter 桌面界面（跨平台）
 webui/     Flask 界面（SSE）
 tests/     单元测试
 tools/     PoC 索引构建等工具
@@ -295,6 +340,7 @@ tools/     PoC 索引构建等工具
 
 完整历史见 [CHANGELOG.md](CHANGELOG.md)。近期：
 
+- **v14.0.0** — 图形界面（Tkinter）、模块自注册 + `--stats`、分类常量化与 OWASP 映射、结果库/`--resume`/`--diff`、SARIF + 证据脱敏、聚合报告、OOB 回连确认、Swagger 驱动与双账号越权、Docker/K8s/SSH/SMB/凭据复用、`--render`/`--broker`/`--new-module`，模块 80 个
 - **v13.0.0** — 新增 9 个服务级利用模块（Redis / MySQL / Tomcat / ActiveMQ / Jolokia / Nacos / Solr / ES / 日志投毒）、攻击链编排与 pivot、战利品仓库、原始请求导入、被动并行，全量扫描 159s → 14s
 - **v12.2.0** — 恢复利用级能力（XXE / SSRF / SQLi 取数 / JWT 爆破 / 命令执行 / 上传 / 载荷生成），修 5 个实测 bug
 - **v12.1.0** — 误报治理、评分标定、PoC 引擎导出与跨平台编码修复

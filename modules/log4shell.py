@@ -45,11 +45,13 @@ class Log4ShellScanner(BaseScanner):
     passive = False
 
     def run(self):
-        canary = self.config.canary
-        usable = canary_usable(canary)
+        # v14: 优先用 OOB 信标（--oob-server / --oob-listen），其次才是 --canary
+        oob = getattr(self.ctx, "oob", None)
+        canary = oob.domain if (oob is not None and oob.usable()) else self.config.canary
+        usable = canary_usable(canary) or (oob is not None and oob.usable())
         if not usable:
             log("WARN", f"canary='{canary}' 属于保留/占位域，回连无法在你本地观测；"
-                        "仍照常注入 JNDI 标记（--canary 指向自建 collaborator 可直接取证）")
+                        "仍照常注入 JNDI 标记（--canary 指向自建 collaborator 或 --oob-server 可直接取证）")
         log("INFO", f"Log4Shell/JNDI 注入（canary={canary}）...")
 
         payloads = build_payloads(canary)
@@ -76,6 +78,19 @@ class Log4ShellScanner(BaseScanner):
 
         if not sent:
             log("WARN", "  探测标记未能发出（请求全部被跳过或失败）")
+            return
+
+        # 3) 回连取证：有真实信标时轮询一次
+        hits = []
+        if oob is not None and oob.usable():
+            hits = oob.hits(wait=3)
+        if hits:
+            first = hits[0]
+            self.add("Log4Shell", "CRITICAL",
+                     f"JNDI 回连确认：目标解析了注入的 JNDI 标记（CVE-2021-44228）",
+                     evidence=f"回连 {len(hits)} 次，首条: {str(first)[:160]}",
+                     url=self.target, confidence="确认", tag="log4shell:oob")
+            log("VULN", f"  收到 {len(hits)} 次 OOB 回连！")
             return
 
         sev = "MEDIUM" if usable else "INFO"

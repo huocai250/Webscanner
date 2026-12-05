@@ -878,7 +878,13 @@ class PocRunner:
                                            extracted=state["extracted"])
                     state["payload"] = combo or {}
                     responses = self._do_request(req, vars_, state, len(state["responses"]))
-                    for r, url in responses:
+                    # v14: raw 多请求模板（raw: [req1, req2, ...] 或 req-condition）
+                    # nuclei 的语义是「按顺序发完再判定」，
+                    # 并用 status_code_1/body_1 这类带下标字段回溯前面的响应。
+                    multi = bool(req.get("req-condition")) or (
+                        isinstance(req.get("raw"), list) and len(req["raw"]) > 1)
+                    targets = responses[-1:] if multi else responses
+                    for r, url in targets:
                         if self._match(req, r, state, len(state["responses"])):
                             evidence = f"{req.get('method', 'GET').upper()} {url} -> {r.status_code}"
                             hits.append({

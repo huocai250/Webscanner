@@ -118,13 +118,19 @@ CHAIN_RULES = [
 
 
 def build_chains(result):
-    """按已确认类别组装链，返回 [{name, severity, steps, evidence}]。"""
+    """按已确认类别组装链，返回 [{name, severity, steps, evidence}]。
+
+    v14: 发现的 category 已由 core.categories.normalize 归一化，
+    规则里的 need 也要过一遍，否则 "SQL注入"/"SQL 注入" 这种差一个空格就会静默失效。
+    """
+    from core.categories import normalize
     cats = {}
     for f in result.findings:
         cats.setdefault(f.category, []).append(f)
     chains = []
     for rule in CHAIN_RULES:
-        hits = [c for group in rule["need"] for c in group if c in cats]
+        hits = [normalize(c) for group in rule["need"] for c in group
+                if normalize(c) in cats]
         if not hits:
             continue
         items = [f for c in hits for f in cats[c]]
