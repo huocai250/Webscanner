@@ -10,7 +10,7 @@ __all__ = [
     "DEFAULT_CANARY", "PLACEHOLDER_CANARIES", "canary_usable",
 ]
 
-__version__ = "14.1.0"
+__version__ = "14.1.1"
 __tool__ = "WebVulnScanner"
 __tool_version__ = f"{__tool__} v{__version__}"
 

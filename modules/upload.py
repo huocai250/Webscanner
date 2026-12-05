@@ -282,14 +282,23 @@ class UploadScanner(BaseScanner):
             root = str(root).rstrip("/")
             dirs.append(root + "/" if root.startswith("/") else "/" + root + "/")
         found = []
+        cache = getattr(self, "_listing_cache", None)
+        if cache is None:
+            cache = self._listing_cache = {}
         for d in dirs:
-            listing = self.get(self.url(d), allow_redirects=False)
+            key = self.url(d)
+            if key in cache:
+                text = cache[key]
+            else:
+                listing = self.get(key, allow_redirects=False)
+                text = (listing.text or "") if listing is not None else ""
+                cache[key] = text
+            if not text:
+                continue
             if listing is None or listing.status_code >= 400:
                 continue
             text = listing.text or ""
-            if filename in text:
-                found.append(self.url(d + filename))
-            elif "Index of" in text or "Directory listing" in text:
+            if filename in text or "Index of" in text or "Directory listing" in text:
                 found.append(self.url(d + filename))
 
         # 6) 兜底猜测
@@ -302,4 +311,6 @@ class UploadScanner(BaseScanner):
             if u and u not in seen:
                 seen.add(u)
                 uniq.append(u)
-        return uniq[:max(12, cap)]
+        # 目录探测命中优先，其次正文/JSON 抽出的地址，最后才是纯猜测；
+        # 单次上传的错误猜测不该把请求预算打光（8 种后缀 × 120 候选会爆）。
+        return uniq[:max(12, min(cap, 40))]

@@ -1,4 +1,4 @@
-# WebVulnScanner v14.1
+# WebVulnScanner v14.1.1
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
