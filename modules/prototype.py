@@ -36,7 +36,7 @@ class ProtoPollutionScanner(BaseScanner):
         if r2 and re.search(r"(prototype|__proto__).{0,40}(error|exception|invalid)",
                             r2.text or "", re.I):
             self.add("信息泄露", "LOW",
-                     f"端点对 __proto__ 输入产生异常，疑似受原型链污染影响",
+                     "端点对 __proto__ 输入产生异常，疑似受原型链污染影响",
                      evidence=url, url=url, confidence="信息")
         return None
 

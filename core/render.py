@@ -15,11 +15,8 @@ _STATE = {"browser": None, "failed": False}
 
 
 def available() -> bool:
-    try:
-        import playwright  # noqa: F401
-        return True
-    except Exception:
-        return False
+    import importlib.util
+    return importlib.util.find_spec("playwright") is not None
 
 
 def install_hint() -> str:
@@ -71,7 +68,6 @@ class Renderer:
                 pass
 
     def close(self):
-        global _STATE
         try:
             if self._browser is not None:
                 self._browser.close()

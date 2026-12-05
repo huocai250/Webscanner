@@ -14,7 +14,6 @@ Author: 火柴 | GitHub: huocai250
 无害表达式），不包含破坏性利用、持久化或数据窃取载荷。
 """
 import os
-import re
 
 from core.scanner import BaseScanner
 from core.colors import log, raw, Colors
@@ -132,7 +131,7 @@ class PoCScanner(BaseScanner):
         selected = [t for t in selected if template_supported(t)]
         if before != len(selected):
             log("WARN", f"跳过 {before - len(selected)} 个引擎不支持的模板"
-                        f"（race/code/javascript 等）")
+                        "（race/code/javascript 等）")
 
         if not selected:
             log("INFO", f"PoC 库 {stats['total']} 个模板，当前条件下无匹配模板")
@@ -235,7 +234,7 @@ def list_pocs(extra_dirs=None, tag=None, quiet=False):
     raw(f"{Colors.BOLD}  PoC 模板库: {stats['total']} 个"
         f"（可运行 {stats['runnable']}）{Colors.RESET}")
     sev = stats["severity"]
-    raw(f"  severity: " + " ".join(f"{k}={sev.get(k, 0)}" for k in
+    raw("  severity: " + " ".join(f"{k}={sev.get(k, 0)}" for k in
                                    ("critical", "high", "medium", "low", "info")))
     raw(f"{Colors.PURPLE}{'─'*70}{Colors.RESET}")
     shown = rows if want else rows[:200]

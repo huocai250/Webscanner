@@ -169,7 +169,6 @@ def run_pivots(ctx, result):
     if not targets:
         return
     from modules.redis_exploit import RedisExploitScanner
-    from core.scanner import ScanContext  # noqa: F401  (仅用于类型提示)
     old = getattr(ctx.config, "redis_target", None)
     try:
         ctx.config.redis_target = targets

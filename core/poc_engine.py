@@ -21,7 +21,6 @@ import os
 import random
 import re
 import string
-import time
 from urllib.parse import quote, unquote, urlparse
 
 SEV_MAP = {

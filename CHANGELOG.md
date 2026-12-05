@@ -1,5 +1,37 @@
 # 更新日志
 
+## v14.0.1 (fix)
+
+**误报治理与检测盲区修复**：对 v14.0.0 做了一轮「真跑一遍看结果」的审计，
+修掉 6 处会造成假阳性或漏报的问题。
+
+### 🎯 误报
+
+- **SSRF 内网端口探测**：原先只要扫描器本机能连上 127.0.0.1:PORT 就报「SSRF 内网服务可达」，
+  一个完全忽略参数的静态站点能被刷出 6 条 HIGH。改为「先用必然关闭的端口取基线，
+  再要求目标响应里出现基线中不存在的协议 banner」，证据必须来自目标侧。
+- **SQLi UNION**：参数被原样回显（如 `/fetch?url=`）时，payload 里的标记串会被误判成
+  UNION 回显列；现在 payload 整体回显时直接放弃该参数。
+- **SMB / SSH**：未认证只探测到服务 banner 时归入新分类「服务暴露」，
+  不再挂在「SMB 弱口令 / SSH 弱口令」名下误导读者。
+
+### 🐞 漏报与稳定性
+
+- **报错型 SQLi 漏报**：`ERROR_PATTERNS` 缺 `You have an error in your SQL syntax`、
+  `Unknown column '...' in`、`Table '...' doesn't exist` 等最常见的 MySQL 报错；
+  部分服务端 4xx/5xx 后立即断链，连接池复用会读到空 body，导致整类检测静默失效。
+  现在补齐 6 条模式，并在空 body 时用独立连接（`Connection: close`）重取一次。
+- **Cookie 分析不完整**：`Set-Cookie` 合并成一行时只分析了第一条，
+  改为统一走 `utils.http.iter_set_cookies` 逐条解析（含 `__Host-`/`SameSite` 判定）。
+- **JSON 报告字段不一致**：`summary` 里补 `score` / `grade`，与 `meta` 对齐，CI 里不用再翻 meta。
+
+### 🧹 代码质量
+
+- `pyflakes` 全量清零：删除 12 处未使用 import、5 处无占位符 f-string、
+  1 处死代码分支；`render.available()` 改用 `importlib.util.find_spec` 探测 playwright。
+- 新增回归测试：SQLi 报错模式覆盖（3 个真实报错样本）、分类别名归并、服务暴露分类。
+- `pytest`：83 passed。
+
 ## v14.0.0 (feature)
 
 **图形界面 + 工程化底座**：从「一个能打的脚本」变成「装得下、跑得久、看得懂」的工具——

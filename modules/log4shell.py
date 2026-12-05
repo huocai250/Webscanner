@@ -87,7 +87,7 @@ class Log4ShellScanner(BaseScanner):
         if hits:
             first = hits[0]
             self.add("Log4Shell", "CRITICAL",
-                     f"JNDI 回连确认：目标解析了注入的 JNDI 标记（CVE-2021-44228）",
+                     "JNDI 回连确认：目标解析了注入的 JNDI 标记（CVE-2021-44228）",
                      evidence=f"回连 {len(hits)} 次，首条: {str(first)[:160]}",
                      url=self.target, confidence="确认", tag="log4shell:oob")
             log("VULN", f"  收到 {len(hits)} 次 OOB 回连！")

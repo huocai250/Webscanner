@@ -19,7 +19,13 @@ from core.colors import log
 from utils.http import build_url
 
 ERROR_PATTERNS = [
-    r"SQL syntax.*?MySQL", r"Warning.*?mysql_", r"MySQLSyntaxErrorException",
+    r"SQL syntax.*?MySQL",
+    r"You have an error in your SQL syntax",
+    r"Unknown column '[^']+' in",
+    r"Table '[^']+' doesn't exist",
+    r"MySqlException",
+    r"SQLSTATE\[",
+    r"unterminated quoted string", r"Warning.*?mysql_", r"MySQLSyntaxErrorException",
     r"check the manual that (corresponds to|fits) your MySQL",
     r"com\.mysql\.jdbc\.exceptions",
     r"Unclosed quotation mark", r"Microsoft OLE DB Provider for SQL Server",
@@ -73,6 +79,27 @@ class SQLiScanner(BaseScanner):
         log("INFO", f"共 {len(targets)} 个参数点待测")
         self.map(self._test_param, targets)
 
+    def _fresh_req(self, method, url, params):
+        """独立连接重取：绕过连接池。
+
+        某些服务端返回 4xx/5xx 后立刻断链，keep-alive 复用会拿到空 body，
+        报错型检测会因此漏报；这里用一次性会话再取一遍。
+        """
+        from core.scanner import build_session
+
+        sess = build_session(self.config)
+        try:
+            if method == "POST":
+                return sess.post(url, data=params, timeout=self.timeout)
+            return sess.get(build_url(url, params), timeout=self.timeout)
+        except Exception:
+            return None
+        finally:
+            try:
+                sess.close()
+            except Exception:
+                pass
+
     def _req(self, method, url, params):
         if method == "POST":
             return self.post(url, data=params)
@@ -108,6 +135,10 @@ class SQLiScanner(BaseScanner):
             if r is None:
                 continue
             body = r.text or ""
+            if payload.lower() in body.lower():
+                # 参数被原样回显（例如 /fetch?url=... 把整个 payload 打回页面），
+                # 标记串来自回显而不是 SQL 求值，不能算 UNION 注入
+                continue
             hit = [(i, m) for i, m in enumerate(marks, 1) if m in body and m not in base_text]
             if not hit:
                 continue
@@ -173,7 +204,9 @@ class SQLiScanner(BaseScanner):
         for payload in ERROR_PAYLOADS:
             test = dict(params); test[pname] = payload
             r = self._req(method, url, test)
-            if r and self._has_sql_error(r.text):
+            if r is not None and not (r.text or "").strip():
+                r = self._fresh_req(method, url, test)
+            if r and self._has_sql_error(r.text or ""):
                 log("VULN", f"[报错注入] 参数: {pname} | Payload: {payload[:30]}")
                 self.add("SQL 注入", "CRITICAL",
                          f"[报错注入] 参数 '{pname}' 存在 SQL 注入",

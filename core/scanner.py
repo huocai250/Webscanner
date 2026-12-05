@@ -242,6 +242,20 @@ class BaseScanner:
             try:
                 resp = self.thread_session().request(method, url, **kwargs)
                 self.result.incr_requests()
+                if resp.status_code >= 400 and not resp.content:
+                    # 部分服务端在 4xx/5xx 后立刻断链，连接池复用会读到空 body，
+                    # 导致报错型检测全部漏报；用独立连接（Connection: close）重取一次。
+                    retry_kwargs = dict(kwargs)
+                    hdrs = dict(retry_kwargs.get("headers") or {})
+                    hdrs["Connection"] = "close"
+                    retry_kwargs["headers"] = hdrs
+                    try:
+                        resp2 = self.thread_session().request(method, url, **retry_kwargs)
+                        self.result.incr_requests()
+                        if resp2.content:
+                            resp = resp2
+                    except (requests.ConnectionError, requests.Timeout):
+                        pass
                 polite_delay(self.config.delay, self.config.jitter)
                 return resp
             except (requests.ConnectionError, requests.Timeout):

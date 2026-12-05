@@ -3,7 +3,9 @@ CSP 深度评估 / Cookie 深度分析模块（被动）
 Author: 火柴 | GitHub: huocai250
 """
 import re
+
 from core.scanner import BaseScanner
+from utils.http import iter_set_cookies
 from core.colors import log
 
 # 已知可被绕过的 CSP 白名单域（JSONP/AngularJS 等）
@@ -76,18 +78,16 @@ class CookieScanner(BaseScanner):
         r = self.baseline(self.target)
         if not r:
             return
-        set_cookies = [v for k, v in r.headers.items() if k.lower() == "set-cookie"]
-        # requests 合并多个 Set-Cookie 到一个头，用 raw 分割
-        raw = r.headers.get("Set-Cookie", "")
-        if raw and raw not in set_cookies:
-            set_cookies = [raw]
-        for sc in set_cookies:
-            self._analyze(sc)
+        # v14: requests 会把多条 Set-Cookie 合并成一行，用 iter_set_cookies 逐条解析
+        cookies = list(iter_set_cookies(r))
+        if not cookies:
+            log("INFO", "未发现 Set-Cookie，跳过 Cookie 分析")
+            return
+        for name, _value, attrs in cookies:
+            self._analyze(name, attrs)
 
-    def _analyze(self, sc):
-        name = sc.split("=", 1)[0].strip()
-        low = sc.lower()
-        is_https = self.target.startswith("https")
+    def _analyze(self, name, attrs):
+        low = "; ".join(f"{k}={v}" if v else k for k, v in attrs.items()).lower()
 
         # __Secure- / __Host- 前缀规范
         if name.startswith("__Host-"):

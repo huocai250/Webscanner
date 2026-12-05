@@ -3,7 +3,6 @@ XSS 检测模块（反射型 / SSTI / DOM 分析）
 Author: 火柴 | GitHub: huocai250
 v4.0: 测试真实注入点 + 并发；使用唯一标记降低误报
 """
-import re
 from core.scanner import BaseScanner
 from core.colors import log
 from utils.http import build_url

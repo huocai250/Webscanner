@@ -4,7 +4,6 @@ Author: 火柴 | GitHub: huocai250
 """
 import re
 import json
-import base64
 from core.scanner import BaseScanner
 from core.colors import log
 

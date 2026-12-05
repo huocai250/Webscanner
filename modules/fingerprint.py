@@ -189,7 +189,7 @@ class Fingerprinter(BaseScanner):
         # 语言/框架：优先从 x-powered-by 抓「名称/版本」
         xpb = headers.get("x-powered-by", "")
         if name == "ASP.NET":
-            return headers.get("x-aspnet-version", "") or _match(rf'ASP\.NET[/ ]?([\d.]+)', xpb)
+            return headers.get("x-aspnet-version", "") or _match(r'ASP\.NET[/ ]?([\d.]+)', xpb)
         if name == "PHP":
             return _match(r'PHP/([\d.]+)', xpb)
         if name in ("Express", "Node.js", "Python"):

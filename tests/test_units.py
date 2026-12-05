@@ -1007,3 +1007,19 @@ if __name__ == "__main__":
             print(f"  FAIL  {fn.__name__}: {e}")
     print(f"\n{passed}/{len(fns)} 通过")
     sys.exit(0 if passed == len(fns) else 1)
+
+
+def test_sqli_error_patterns_cover_classics():
+    """经典 MySQL 报错串必须命中，否则报错型 SQLi 会漏报。"""
+    import re
+
+    from modules.sqli import ERROR_PATTERNS
+
+    samples = [
+        "You have an error in your SQL syntax; check the manual that corresponds "
+        "to your MySQL server version for the right syntax to use near \"x\"",
+        "Unknown column 'foo' in 'where clause'",
+        "Table 'shop.users' doesn't exist",
+    ]
+    for body in samples:
+        assert any(re.search(p, body, re.I) for p in ERROR_PATTERNS), body

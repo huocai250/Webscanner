@@ -101,6 +101,7 @@ class Category:
     ELASTIC = "Elasticsearch 未授权"
     DOCKER = "Docker 未授权"
     K8S = "Kubernetes 未授权"
+    SERVICE = "服务暴露"
     SSH = "SSH 弱口令"
     SMB = "SMB 弱口令"
     REUSE = "凭据复用"
@@ -131,6 +132,9 @@ ALIASES = {
     "反序列化指示": Category.DESERIAL,
     "HTTP方法": Category.METHODS,
     "动词篡改/WebDAV": Category.VERBTAMPER,
+    "SMB服务": Category.SERVICE,
+    "SSH服务": Category.SERVICE,
+    "服务指纹": Category.SERVICE,
     "安全头": Category.HEADERS,
     "安全头策略深度": Category.HEADER_POLICY,
     "Cookie深度分析": Category.COOKIE,
@@ -203,6 +207,7 @@ OWASP = {
     Category.MYSQL: "A07:2021 Identification and Authentication Failures",
     Category.SSH: "A07:2021 Identification and Authentication Failures",
     Category.SMB: "A07:2021 Identification and Authentication Failures",
+    Category.SERVICE: "A05:2021 Security Misconfiguration",
     Category.TOMCAT: "A07:2021 Identification and Authentication Failures",
     Category.NACOS_WEAK: "A07:2021 Identification and Authentication Failures",
     Category.NACOS_AUTH: "A01:2021 Broken Access Control",

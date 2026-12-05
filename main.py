@@ -20,7 +20,7 @@ from core import colors
 from core.version import __tool_version__
 from core.colors import banner, log, raw, Colors
 from core.config import ScanConfig
-from core.engine import run_scan, total_checks, display_name, DISPLAY
+from core.engine import run_scan, total_checks, DISPLAY
 from core.configfile import load_config_file
 from core.batch import run_batch, load_targets
 from core.rawrequest import load_raw_request

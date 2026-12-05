@@ -11,7 +11,6 @@ import csv
 import json
 import re
 import html
-from datetime import datetime
 from core.colors import Colors, raw
 from core.result import ScanResult
 from core.version import __tool_version__
@@ -111,7 +110,11 @@ def save_json(result: ScanResult, path: str):
             "risk_score": result.risk_score(),
             "risk_grade": result.risk_grade(),
         },
-        "summary": result.summary(),
+        "summary": {
+            **result.summary(),
+            "score": result.risk_score(),
+            "grade": result.risk_grade(),
+        },
         "chains": getattr(result, "chains", []) or [],
         "loot": (getattr(result, "store", None).to_dict()
                  if getattr(result, "store", None) else {}),

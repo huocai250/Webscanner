@@ -135,7 +135,6 @@ class ScanResult:
         return counts
 
     def by_severity(self, severity: str) -> List[Finding]:
-        order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
         items = [f for f in self.findings if f.severity == severity]
         return sorted(items, key=lambda f: (f.category, f.url))
 

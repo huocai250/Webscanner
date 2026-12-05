@@ -2,8 +2,7 @@
 Web 缓存欺骗 / OAuth 配置检测模块（主动 / 被动）
 Author: 火柴 | GitHub: huocai250
 """
-import re
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 from core.scanner import BaseScanner
 from core.colors import log
 

@@ -1,4 +1,4 @@
-# WebVulnScanner v14.0
+# WebVulnScanner v14.0.1
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -311,7 +311,7 @@ python main.py https://example.com --config scanner.cfg
 ## 🧪 质量
 
 ```bash
-python -m pytest tests -q          # 82 passed
+python -m pytest tests -q          # 83 passed
 python -m compileall -q core modules utils webui main.py
 ```
 

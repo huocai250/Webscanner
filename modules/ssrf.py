@@ -198,26 +198,36 @@ class SSRFScanner(BaseScanner):
         return url if confirmed else None
 
     def _scan_internal(self, url, method, params, pname):
+        """内网端口探测：只认「目标自己带回来的 banner」。
+
+        不能用扫描器本机到 127.0.0.1 的连通性当证据（那是扫描器自己的网络）。
+        先用必然关闭的端口做基线，再要求候选端口的响应里出现基线中不存在的
+        协议 banner 特征，才算目标侧 SSRF 成功。
+        """
         opened = []
+        base = self._send(url, method, params, pname, "http://127.0.0.1:9/")
+        base_body = (base.text or "") if base else ""
         for host in INTERNAL_HOSTS:
             for port in INTERNAL_PORTS:
                 probe = f"http://{host}:{port}/"
                 r = self._send(url, method, params, pname, probe)
                 body = (r.text or "") if r else ""
-                if not body:
+                if not body or body == base_body:
+                    continue
+                if any(re.search(s, body, re.I) for s in CONNECT_SIGNS):
                     continue
                 signs = PORT_BANNERS.get(port, [])
-                hit = any(re.search(s, body, re.I) for s in signs) if signs else False
-                # 无 banner 时：只要不是「连接失败」特征，就认为端口从服务端可达
-                failed = any(re.search(s, body, re.I) for s in CONNECT_SIGNS)
-                if hit or (not failed and len(body) > 0):
-                    opened.append(f"{host}:{port}")
-                    if hit:
-                        self.add("SSRF", "HIGH",
-                                 f"SSRF 内网服务可达: {host}:{port}（识别到协议 banner）",
-                                 evidence=f"{probe}\n{self._snippet(body, signs[0] if signs else '')}",
-                                 url=url, confidence="确认",
-                                 tag=f"ssrf-svc:{host}:{port}")
+                hits = [s for s in signs
+                        if re.search(s, body, re.I)
+                        and not (base_body and re.search(s, base_body, re.I))]
+                if not hits:
+                    continue
+                opened.append(f"{host}:{port}")
+                self.add("SSRF", "HIGH",
+                         f"SSRF 内网服务可达: {host}:{port}（目标回显协议 banner）",
+                         evidence=f"{probe}\n{self._snippet(body, hits[0])}",
+                         url=url, confidence="确认",
+                         tag=f"ssrf-svc:{host}:{port}")
         return opened
 
     @staticmethod

@@ -15,7 +15,6 @@ import re
 from urllib.parse import urljoin
 from core.scanner import BaseScanner
 from core.colors import log
-from utils.http import build_url
 
 FORM_RE = re.compile(r"<form\b[^>]*>(.*?)</form>", re.I | re.S)
 INPUT_RE = re.compile(r"<input\b[^>]*>", re.I)
