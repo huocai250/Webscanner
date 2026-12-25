@@ -82,12 +82,14 @@ def test_i18n_save_and_dict_input():
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, "sub", "report_en.md")
         assert save_report_i18n(make_result(), p, lang="en") == p
-        assert "Scan Report" in open(p, encoding="utf-8").read()
+        with open(p, encoding="utf-8") as fh:
+            assert "Scan Report" in fh.read()
         p2 = os.path.join(tmp, "r.html")
         save_report_i18n({"target": "http://d.example", "findings": [
             {"category": "XSS", "severity": "HIGH", "detail": "d",
              "url": "http://d.example/"}]}, p2)          # dict 输入 + 默认中文
-        assert "扫描报告" in open(p2, encoding="utf-8").read()
+        with open(p2, encoding="utf-8") as fh:
+            assert "扫描报告" in fh.read()
     assert "发现总数" in render_text(make_result())
     try:
         save_report_i18n(make_result(), "x.pdf")
@@ -106,12 +108,16 @@ def test_i18n_empty_result():
 def test_delivery_package_structure_and_verify():
     with tempfile.TemporaryDirectory() as tmp:
         extra = os.path.join(tmp, "notes.txt")
-        open(extra, "w", encoding="utf-8").write("手工备注")
+        with open(extra, "w", encoding="utf-8") as fh:
+            fh.write("手工备注")
         out = os.path.join(tmp, "pkg.zip")
         info = delivery.build_delivery_package(
             make_result(), out, extra_files=[extra])
         assert info["findings"] == 2 and len(info["sha256"]) == 64
-        names = zipfile.ZipFile(out).namelist()
+        with zipfile.ZipFile(out) as zf:
+            names = zf.namelist()
+            manifest = json.loads(zf.read("MANIFEST.json"))
+            raw = json.loads(zf.read("raw/findings.json"))
         for expected in ("MANIFEST.json", "README.txt", "report/report.html",
                          "report/report.md", "report/report.json",
                          "report/report.csv", "evidence/001_SQL_注入.txt",
@@ -119,11 +125,9 @@ def test_delivery_package_structure_and_verify():
                          "raw/http/001_request.http",
                          "raw/http/001_response.http", "extra/notes.txt"):
             assert expected in names, expected
-        manifest = json.loads(zipfile.ZipFile(out).read("MANIFEST.json"))
         assert manifest["target"] == "http://target.example"
         assert manifest["findings"] == 2
         assert all(len(f["sha256"]) == 64 for f in manifest["files"])
-        raw = json.loads(zipfile.ZipFile(out).read("raw/findings.json"))
         assert raw[0]["category"] == "SQL 注入"
         check = delivery.verify_delivery_package(out)
         assert check["valid"] and not check["missing"] and not check["mismatched"]
@@ -134,13 +138,14 @@ def test_delivery_english_and_redact():
         out = os.path.join(tmp, "pkg_en.zip")
         delivery.build_delivery_package(make_result(), out, lang="en",
                                         formats=("html", "md"), redact=True)
-        zf = zipfile.ZipFile(out)
-        assert "Scan Report" in zf.read("report/report.html").decode()
-        evidence = zf.read("evidence/001_SQL_注入.txt").decode()
-        assert "SECRETTOKEN123" not in evidence        # 脱敏生效
-        assert "***" in evidence
-        assert "SECRETTOKEN123" not in zf.read(
-            "raw/http/001_request.http").decode()
+        # ZipFile 必须显式关闭，否则 Windows 下临时目录清理时文件被占用
+        with zipfile.ZipFile(out) as zf:
+            assert "Scan Report" in zf.read("report/report.html").decode()
+            evidence = zf.read("evidence/001_SQL_注入.txt").decode()
+            assert "SECRETTOKEN123" not in evidence    # 脱敏生效
+            assert "***" in evidence
+            assert "SECRETTOKEN123" not in zf.read(
+                "raw/http/001_request.http").decode()
         assert delivery.verify_delivery_package(out)["valid"]
 
 
