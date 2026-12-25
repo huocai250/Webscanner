@@ -1,0 +1,16 @@
+{
+  "plugins": [
+    {
+      "author": "火柴",
+      "description": "示例插件：检测 .DS_Store / Thumbs.db 泄露（本地索引演示条目）",
+      "file": "example_plugin.py",
+      "name": "example_plugin",
+      "sha256": "63b6b6674a3c669bfae931dcf334505f3cbbb1f298b599b7da90cec6e3ab2135",
+      "tags": [
+        "example",
+        "exposure"
+      ],
+      "version": "1.0.0"
+    }
+  ]
+}

@@ -23,13 +23,22 @@ Author: 火柴 | GitHub: huocai250
 目标集：种子 URL + 注入点（带原始参数）+ 爬虫已发现 URL
 （含 JSON 接口）+ API 规范端点，受保护路径优先。
 
+IDOR 邻位探测（B 组完善）：对带数字/UUID 资源标识的目标（路径段或
+id 类查询参数），用 B 身份请求邻位标识（id+1 / UUID 末位翻转），
+匿名同请求对照。B 能读到邻位对象（响应含敏感值或 JSON id 字段等于
+邻位值）、匿名却读不到 -> HIGH「疑似 IDOR」。只发 GET 只读重放，
+不改写任何资源；passive 模式整模块不运行；A/B 凭据相同直接跳过
+（同账号对比必然「相同」，只会产噪音）。
+
+
 相似度用 difflib.SequenceMatcher.quick_ratio()；两个 Session 都走
 BaseScanner.request，受作用域、限速与请求预算约束。
 """
 import difflib
+import json
 import re
 import threading
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from core.categories import Category
 from core.colors import log
 from core.scanner import BaseScanner, build_anon_session
@@ -152,11 +161,110 @@ def _request_with_session(scanner, sess, method, url, **kwargs):
                 pass
 
 
+
+# id 类参数名（邻位探测优先这些；纯数字值的其它参数也纳入）
+ID_PARAM_NAMES = frozenset({
+    "id", "uid", "user_id", "userid", "order_id", "orderid", "account_id",
+    "member_id", "profile_id", "doc_id", "file_id", "pid", "oid",
+})
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _mutate_id_value(value):
+    """邻位标识：数字 +1（0->1），UUID 翻转末位十六进制，其余 None。"""
+    text = str(value)
+    if text.isdigit():
+        return str(int(text) + 1)
+    if _UUID_RE.match(text):
+        last = text[-1].lower()
+        flipped = "0" if last != "0" else "1"
+        return text[:-1] + flipped
+    return None
+
+
+def extract_id_slots(url):
+    """找出 URL 里的资源标识槽位，返回 [(kind, key, value, mutated), ...]。
+
+    kind='query' 时 key 为参数名；kind='path' 时 key 为路径段下标。
+    只认数字/UUID 形态，避免把 slug/搜索词当资源 id 乱变。
+    """
+    slots = []
+    parsed = urlparse(url or "")
+    for i, segment in enumerate(parsed.path.split("/")):
+        mutated = _mutate_id_value(segment)
+        if mutated is not None:
+            slots.append(("path", i, segment, mutated))
+    for name, value in parse_qsl(parsed.query, keep_blank_values=True):
+        mutated = _mutate_id_value(value)
+        if mutated is not None and (name.lower() in ID_PARAM_NAMES
+                                    or value.isdigit()):
+            slots.append(("query", name, value, mutated))
+    return slots
+
+
+def mutate_url_id(url, slot):
+    """按槽位把 URL 里的标识换成邻位值，返回新 URL。"""
+    kind, key, _value, mutated = slot
+    parsed = urlparse(url)
+    if kind == "path":
+        segments = parsed.path.split("/")
+        segments[key] = mutated
+        return urlunparse(parsed._replace(path="/".join(segments)))
+    pairs = [(k, mutated if k == key else v)
+             for k, v in parse_qsl(parsed.query, keep_blank_values=True)]
+    return urlunparse(parsed._replace(query=urlencode(pairs)))
+
+
+def json_key_paths(text, limit=60):
+    """提取 JSON 正文的键路径集合（结构对比用，非 JSON 返回空集）。"""
+    try:
+        data = json.loads(text or "")
+    except Exception:
+        return set()
+    out = set()
+
+    def walk(node, prefix, depth):
+        if depth > 4 or len(out) >= limit:
+            return
+        if isinstance(node, dict):
+            for k, v in node.items():
+                path = f"{prefix}.{k}" if prefix else str(k)
+                out.add(path)
+                walk(v, path, depth + 1)
+        elif isinstance(node, list) and node:
+            walk(node[0], prefix + "[]", depth + 1)
+
+    walk(data, "", 0)
+    return out
+
+
+def _json_id_matches(text, expected):
+    """JSON 正文里是否存在 id 类字段等于邻位值（对象确被读出的强信号）。"""
+    try:
+        data = json.loads(text or "")
+    except Exception:
+        return False
+    stack = [data]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k.lower() in ID_PARAM_NAMES and str(v) == str(expected):
+                    return True
+                stack.append(v)
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
 class AuthzScanner(BaseScanner):
     name = "authz"
     passive = False
 
     MAX_TARGETS = 40           # 最多对比 40 个 URL
+    MAX_IDOR_TARGETS = 15      # 邻位 IDOR 探测最多 15 个目标
     SIMILARITY = 0.95          # 双账号正文相似度阈值
     MIN_BODY = 80              # 正文过短（错误页/空响应）不参与水平越权判定
 
@@ -165,10 +273,15 @@ class AuthzScanner(BaseScanner):
         self._tls = threading.local()
         self._hdr_a, self._ck_a = {}, {}
         self._hdr_b, self._ck_b = {}, {}
+        self._bodies = {}          # url -> (body_b, body_anon)，IDOR 对照复用
+        self._bodies_lock = threading.Lock()
 
     # ---- 主流程 ------------------------------------------------------
     def run(self):
         log("INFO", "越权访问检测（A/B 双账号对比）...")
+        if getattr(self.config, "passive", False):
+            log("INFO", "  被动模式跳过越权对比（需带凭据重放）")
+            return
         a_text = getattr(self.config, "auth_a", None)
         b_text = getattr(self.config, "auth_b", None)
         if not a_text or not b_text:
@@ -180,6 +293,9 @@ class AuthzScanner(BaseScanner):
         if not (self._hdr_a or self._ck_a) or not (self._hdr_b or self._ck_b):
             log("INFO", "未提供双账号凭据，跳过越权扫描")
             return
+        if (self._hdr_a, self._ck_a) == (self._hdr_b, self._ck_b):
+            log("INFO", "A/B 凭据相同，跳过越权扫描（同账号对比无意义）")
+            return
 
         targets = self._targets()
         if not targets:
@@ -187,6 +303,10 @@ class AuthzScanner(BaseScanner):
             return
         log("INFO", f"  双身份对比 {len(targets)} 个目标")
         self.map(self._check, targets)
+        idor_targets = [u for u in targets if extract_id_slots(u)]
+        if idor_targets:
+            log("INFO", f"  IDOR 邻位探测 {min(len(idor_targets), self.MAX_IDOR_TARGETS)} 个目标")
+            self.map(self._check_idor, idor_targets[:self.MAX_IDOR_TARGETS])
 
     # ---- 目标集合 ----------------------------------------------------
     def _targets(self):
@@ -263,6 +383,8 @@ class AuthzScanner(BaseScanner):
             and len(body_anon) >= self.MIN_BODY
         # 匿名看到的与登录态基本同一份正文 => 公开资源
         public = anon_ok and _similar(body_anon, body_b) > self.SIMILARITY
+        with self._bodies_lock:
+            self._bodies[url] = (body_b, body_anon)
         tag = f"authz:{url}"
 
         # 未授权访问：匿名直接拿到敏感数据，比水平越权更严重，
@@ -316,7 +438,9 @@ class AuthzScanner(BaseScanner):
             self.add(Category.AUTHZ, "HIGH",
                      f"越权读取：B 身份访问 {url} 返回了 A 身份可见的敏感数据"
                      f"（{len(leaked)} 项）",
-                     evidence=f"共享敏感值: {sample}", url=url, tag=tag)
+                     evidence=(f"共享敏感值: {sample}；JSON 键结构重合 "
+                          f"{len(json_key_paths(body_a) & json_key_paths(body_b))} 项"),
+                url=url, tag=tag)
             return url
 
         # 无敏感数据时只对受保护路径报疑似：登录后人人可见的
@@ -333,6 +457,52 @@ class AuthzScanner(BaseScanner):
                      url=url, confidence="疑似", tag=tag)
             return url
         return None
+
+    # ---- IDOR 邻位探测（B 身份读邻位对象，匿名对照）-------------------
+    def _check_idor(self, url):
+        slots = extract_id_slots(url)
+        if not slots:
+            return None
+        # 优先 id 类查询参数，其次路径段；每目标只变一个槽位
+        slots.sort(key=lambda sl: 0 if sl[0] == "query" else 1)
+        slot = slots[0]
+        mutated_url = mutate_url_id(url, slot)
+        if mutated_url == url:
+            return None
+        rb = self._fetch("b", self._hdr_b, self._ck_b, mutated_url)
+        if rb is None or rb.status_code != 200:
+            return None                 # B 读不到邻位：隔离正常
+        body_mut = (rb.text or "")[:8000]
+        if len(body_mut) < self.MIN_BODY:
+            return None
+        ranon = self.get(mutated_url, anonymous=True)
+        body_anon = (ranon.text or "")[:8000] if ranon is not None else ""
+        anon_ok = ranon is not None and ranon.status_code == 200 \
+            and len(body_anon) >= self.MIN_BODY
+        if anon_ok and _similar(body_anon, body_mut) > self.SIMILARITY:
+            return None                 # 匿名也能读：公开资源，非 IDOR
+        with self._bodies_lock:
+            body_b_orig, _ = self._bodies.get(url, ("", ""))
+        sensitive = _sensitive_values(body_mut)
+        id_hit = _json_id_matches(body_mut, slot[3])
+        # 强信号：JSON id 字段正好是邻位值；或邻位响应含敏感值且与
+        # B 自己原对象的正文明显不同（不是同一份通用页面）。
+        differs = not body_b_orig or _similar(body_b_orig, body_mut) <= 0.98
+        if not (id_hit or (sensitive and differs)):
+            return None
+        sample = "; ".join(sorted(_mask(x) for x in sensitive)[:3])
+        log("VULN", f"[疑似 IDOR] {url} -> {mutated_url}")
+        self.add(Category.AUTHZ, "HIGH",
+                 f"疑似 IDOR（水平越权）：B 身份把资源标识 {slot[2]} 改为邻位值 "
+                 f"{slot[3]} 后仍可读取对象（匿名不可读），"
+                 "服务端未校验对象归属",
+                 evidence=(f"B mutated=200 id字段命中={id_hit} "
+                           f"敏感值={sample or '无'} anon="
+                           f"{ranon.status_code if ranon is not None else '无响应'} "
+                           f"@ {mutated_url}"),
+                 url=mutated_url, confidence="疑似",
+                 tag=f"authz-idor:{url}")
+        return mutated_url
 
     # ---- 网络层 ------------------------------------------------------
     def _fetch(self, ident, headers, cookies, url):

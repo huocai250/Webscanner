@@ -2,12 +2,17 @@
 端口扫描模块
 Author: 火柴 | GitHub: huocai250
 v4.0: 增加 banner 抓取以提高服务识别准确性
+A组: 并发探测抽到 core.asset_discovery.probe_ports（可注入 connector 做
+     mock 测试）；支持 config.port_spec（如 "80,443,8000-8010"）自定义
+     端口集，未知端口用通用描述上报。只做 TCP connect + banner，
+     不做协议利用/口令尝试（no-exploit 语义不变）。
 """
 import socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 from core.scanner import BaseScanner
 from core.colors import log
+from core import asset_discovery
 
 PORTS = {
     21:    ("FTP",           "HIGH",    "FTP 明文传输，存在凭据泄露风险"),
@@ -104,6 +109,9 @@ class PortScanner(BaseScanner):
     passive = False   # 主动连接目标端口，非被动
 
     def run(self):
+        if getattr(self.config, "passive", False):
+            log("SKIP", "被动模式：跳过端口扫描")
+            return
         hostname = urlparse(self.target).hostname or ""
         if not hostname:
             log("WARN", "无法解析目标主机，跳过端口扫描")
@@ -111,28 +119,30 @@ class PortScanner(BaseScanner):
         if not self.config.in_scope(self.target):
             log("SKIP", "目标不在作用域内，跳过端口扫描")
             return
-        log("INFO", f"端口扫描 ({len(PORTS)} 个目标端口)...")
-
-        open_ports = []
+        ports = self._target_ports()
+        log("INFO", f"端口扫描 ({len(ports)} 个目标端口)...")
         workers = max(1, min(self.threads * 2, 64))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            futures = {ex.submit(self._scan, hostname, p): p for p in PORTS}
-            for fut in as_completed(futures):
-                port = futures[fut]
-                try:
-                    banner = fut.result()
-                except Exception:
-                    banner = False
-                if banner is not False:
-                    open_ports.append((port, banner))
-
-        for port, banner in sorted(open_ports):
+        timeout = min(max(self.timeout, 1.0), 3.0)
+        open_ports = asset_discovery.probe_ports(
+            hostname, ports, timeout=timeout, workers=workers,
+            connector=lambda h, p, t: self._scan(h, p))
+        for port, banner in open_ports:
             self._report(hostname, port, banner)
         if not open_ports:
             log("INFO", "  未发现开放端口")
 
+    def _target_ports(self):
+        """config.port_spec 优先（如 "22,80,8000-8010"），否则内置 PORTS。"""
+        spec = getattr(self.config, "port_spec", None)
+        if spec:
+            parsed = asset_discovery.parse_port_spec(spec)
+            if parsed:
+                return parsed
+            log("WARN", f"port_spec 解析为空（{spec!r}），使用内置端口表")
+        return sorted(PORTS)
+
     def _report(self, host, port, banner):
-        name, table_sev, desc = PORTS[port]
+        name, table_sev, desc = PORTS.get(port, (f"port-{port}", "INFO", "未知服务端口开放"))
         severity = "INFO"
         detail = f"开放端口: {port}/{name} — {desc}"
         evidence = banner or ""
@@ -177,36 +187,4 @@ class PortScanner(BaseScanner):
     def _scan(self, host, port):
         """返回 False=关闭；否则返回 banner 字符串（可能为空）。"""
         timeout = min(max(self.timeout, 1.0), 3.0)
-        try:
-            info = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-        except (socket.gaierror, OSError):
-            return False
-        if not info:
-            return False
-        family, socktype, proto, _canon, sockaddr = info[0]
-
-        sock = None
-        try:
-            sock = socket.socket(family, socktype, proto)
-            sock.settimeout(timeout)
-            if sock.connect_ex(sockaddr) != 0:
-                return False
-            banner = ""
-            try:
-                sock.settimeout(min(timeout, 1.0))
-                # 部分协议（SMTP/POP3/FTP/MySQL）需要客户端先发一行才吐 banner
-                sock.sendall(b"\r\n")
-                data = sock.recv(256)
-                banner = data.decode("utf-8", "ignore").strip()
-                banner = banner.replace("\r", " ").replace("\n", " ")[:80]
-            except Exception:
-                pass
-            return banner
-        except Exception:
-            return False
-        finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+        return asset_discovery.tcp_probe(host, port, timeout=timeout)

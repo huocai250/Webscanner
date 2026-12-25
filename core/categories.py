@@ -84,6 +84,7 @@ class Category:
     WEBSOCKET = "WebSocket"
     JWT = "JWT 安全"
     AUTHZ = "越权访问"
+    HTTP_SMUGGLING = "HTTP 请求走私"
     FRONTEND = "前端安全"
     CMS = "CMS 专项"
     CVE = "版本漏洞"
@@ -156,6 +157,8 @@ ALIASES = {
     "敏感页缓存": Category.CACHE,
     "越权": Category.AUTHZ,
     "水平越权": Category.AUTHZ,
+    "请求走私": Category.HTTP_SMUGGLING,
+    "HTTP走私": Category.HTTP_SMUGGLING,
 }
 
 # 报告里按 INFO 权重计分（几乎不代表风险）的分类
@@ -181,6 +184,7 @@ OWASP = {
     Category.LFI: "A01:2021 Broken Access Control",
     Category.TRAVERSAL: "A01:2021 Broken Access Control",
     Category.AUTHZ: "A01:2021 Broken Access Control",
+    Category.HTTP_SMUGGLING: "A05:2021 Security Misconfiguration",
     Category.REDIRECT: "A01:2021 Broken Access Control",
     Category.CSRF: "A01:2021 Broken Access Control",
     Category.CORS: "A05:2021 Security Misconfiguration",

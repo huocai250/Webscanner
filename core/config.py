@@ -115,6 +115,15 @@ class ScanConfig:
     retries: int = 2
     verify_ssl: bool = False
     proxy: str | None = None
+    # 功能 11 代理池：多代理轮换（core/proxy_pool.py）。任一非空即启用，
+    # 请求层逐请求取代理；池中无可用代理时失败关闭，不退回直连。
+    proxy_pool: list = field(default_factory=list)   # 代理 URL 列表
+    proxy_file: str | None = None                    # 每行一个代理的文件
+    proxy_strategy: str = "round_robin"              # round_robin/random/least_used
+    proxy_max_failures: int = 3                      # 连续失败达此数进冷却
+    proxy_cooldown: float = 60.0                     # 冷却秒数
+    proxy_health_check: bool = False                 # 扫描前探活一轮
+    proxy_health_url: str | None = None              # 探活 URL（空用默认）
     user_agent: str = DEFAULT_UA
     random_agent: bool = False
     cookies: dict = field(default_factory=dict)
@@ -215,6 +224,39 @@ class ScanConfig:
     report_org: str | None = None       # 报告模板：机构名（HTML/PDF）
     redact: bool = False                # 默认不脱敏；--redact 才抹凭据/个人数据
     reuse_ports: str = "22,3306,6379,5432,8080,9200"  # 凭据复用目标端口
+    # ---- A 组：资产发现 / 目录分级 ----
+    crtsh_enabled: bool = True          # crt.sh 证书透明日志查询（子域名）
+    crtsh_timeout: float = 15.0         # crt.sh 查询超时秒数
+    subdomain_max_candidates: int = 600  # 子域名候选上限（防 CT 日志爆量）
+    port_spec: str | None = None        # 自定义端口，如 "22,80,8000-8010"
+    dirbust_level: str = "standard"     # 目录字典分级 quick/standard/deep
+    dirbust_depth: int = 2              # 目录递归总层数（<=1 不递归）
+    dirbust_max_requests: int = 1500    # 目录枚举总请求上限
+    # ---- C 组：断点续扫 / 增量 / 误报 ----
+    checkpoint_db: str | None = None    # 任务状态库（启用断点续扫）
+    checkpoint_id: str | None = None    # 续扫的检查点 scan_id
+    incremental_db: str | None = None   # 页面指纹库（启用增量扫描）
+    incremental_near: int | None = None  # simhash 距离 <=N 视为未变
+    fp_db: str | None = None            # 误报规则库（扫描后套用降级/抑制）
+    # ---- D/E 组：报告语言 / 交付 / Burp / 监控 / Webhook / YAML 规则 ----
+    report_lang: str = "zh"             # 报告语言 zh/en（默认中文不变）
+    delivery_out: str | None = None     # 交付包 zip 路径
+    burp_import: str | None = None      # Burp XML 导入（流量种子+问题并入）
+    burp_export: str | None = None      # Burp issues XML 导出路径
+    webhook_url: str | None = None      # 扫描完成/新增发现通知 URL
+    webhook_channel: str = "generic"    # dingtalk/feishu/wecom/generic
+    webhook_secret: str | None = None   # 钉钉/飞书签名密钥
+    monitor_interval: str | None = None  # 持续监控间隔，如 300/5m/1h
+    monitor_state: str | None = None    # 监控基线状态 JSON 路径
+    monitor_runs: int | None = None     # 监控轮数上限（空=持续到 Ctrl-C）
+    yaml_rules_dir: str | None = None   # 自定义 YAML 规则目录/文件（""=禁用）
+    # ---- B 组：API 规范导入 / 字典 / 走私时序 ----
+    api_spec_file: str | None = None   # 导入的 OpenAPI/Swagger 规范文件（JSON/YAML）
+    api_spec_url: str | None = None    # 导入的规范 URL（仅作用域内才拉取）
+    api_param_max: int = 0             # 逐接口测参请求上限（0=模块默认 60）
+    dict_dir: str | None = None        # 字典目录（utils.dict_manager 管理）
+    smuggle_wait: float = 0.0          # 走私探针单条等待上限秒（0=默认 6）
+    smuggle_threshold: float = 0.0     # 走私时序延迟阈值秒（0=默认 2）
     proxy_workers: int = 3              # 分布式 worker 并发
     broker: str | None = None           # 分布式队列，如 redis://127.0.0.1:6379/0
     worker: bool = False                # 以 worker 模式消费队列
@@ -323,6 +365,17 @@ _NUMERIC_RULES = {
     "parallel_workers": (1, MAX_THREADS, False, "模块级并发数"),
     "proxy_workers": (1, MAX_THREADS, False, "分布式 worker 并发"),
     "max_evidence": (20, 100000, False, "报文缓冲条数"),
+    "crtsh_timeout": (0.0, 600.0, True, "crt.sh 查询超时秒数"),
+    "subdomain_max_candidates": (1, 100000, False, "子域名候选上限"),
+    "dirbust_depth": (0, 10, False, "目录递归总层数"),
+    "dirbust_max_requests": (1, 1000000, False, "目录枚举请求上限"),
+    "incremental_near": (0, 64, False, "增量 simhash 近重复阈值"),
+    "api_param_max": (0, 100000, False, "API 逐接口测参请求上限（0=默认）"),
+    "smuggle_wait": (0.0, 600.0, False, "走私探针等待上限秒（0=默认）"),
+    "smuggle_threshold": (0.0, 600.0, False, "走私时序阈值秒（0=默认）"),
+    "proxy_max_failures": (0, 1000, False, "代理连续失败冷却阈值"),
+    "proxy_cooldown": (0.0, 86400.0, False, "代理冷却秒数"),
+    "monitor_runs": (1, 100000, False, "监控轮数上限"),
 }
 _INT_FIELDS = frozenset(
     k for k, (lo, _hi, _open, _desc) in _NUMERIC_RULES.items()

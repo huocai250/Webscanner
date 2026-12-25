@@ -16,20 +16,21 @@ _CACHE = {"list": None, "by_name": None}
 # 执行顺序（爬虫/指纹先行；被动检测居中；主动注入在后；服务级利用最后；重型扫描收尾）
 ORDER = [
     # 信息收集 / 指纹
-    "crawler", "info", "fingerprint", "cveversion",
+    "crawler", "info", "fingerprint", "waf", "cveversion",
     # 被动配置 / 传输 / 泄露
     "headers", "headerpolicy", "ssl", "csp", "cookiesec",
     "sensitive", "pii", "jssecrets", "domxss", "misconfig", "frontend",
     "wellknown", "takeover", "apidocs", "apispec", "websocket", "sourcecode",
     "debugendp", "deserial", "sensitivecache", "templates", "methods",
     "graphql", "graphqldeep", "hostheader", "jwt", "jwtadv", "cms", "oauth",
+    "oauthmisconfig", "backupfiles", "debugendpoints", "yamlrules",
     "cors",
     # 主动注入 / 漏洞
     "corsadv", "csrf", "hpp", "verbtamper", "session", "redirect", "crlf",
     "headerinj", "cachepoison", "cachedeception", "csvinj", "sqli", "nosqli",
     "ldapi", "xpathi", "xss", "ssi", "eli", "protopollution", "lfi",
     "phpwrapper", "traversal", "xxe", "ssrf", "log4shell", "upload",
-    "logpoison", "authz",
+    "logpoison", "authz", "httpsmuggle", "massassign", "ratelimit",
     # 服务级利用：中间件 / 数据库 / 缓存 / 容器 / 远程登录
     "jolokia", "solr", "nacos", "es", "activemq", "tomcat", "redis",
     "mysql", "docker", "k8s", "ssh", "smb",
@@ -43,7 +44,7 @@ ORDER = [
 
 DISPLAY = {
     "crawler": "爬虫", "info": "信息收集", "fingerprint": "指纹识别",
-    "cveversion": "版本漏洞提示", "headers": "安全头检测", "headerpolicy": "安全头策略深度",
+    "cveversion": "版本漏洞提示", "waf": "WAF识别", "headers": "安全头检测", "headerpolicy": "安全头策略深度",
     "ssl": "SSL/TLS", "csp": "CSP评估", "cookiesec": "Cookie深度分析",
     "sensitive": "敏感信息", "pii": "全站PII/密钥", "jssecrets": "JS密钥/端点",
     "domxss": "DOM XSS分析", "misconfig": "配置错误", "frontend": "前端安全",
@@ -55,6 +56,9 @@ DISPLAY = {
     "methods": "HTTP方法", "verbtamper": "动词篡改/WebDAV", "graphql": "GraphQL",
     "graphqldeep": "GraphQL深度", "hostheader": "Host头注入", "jwt": "JWT安全",
     "jwtadv": "JWT高级分析", "cms": "CMS专项", "oauth": "OAuth配置", "cors": "CORS",
+    "oauthmisconfig": "OAuth配置错误深度", "backupfiles": "备份文件暴露",
+    "debugendpoints": "调试端点扩面", "yamlrules": "自定义YAML规则",
+    "massassign": "批量赋值", "ratelimit": "速率限制缺失",
     "corsadv": "CORS高级绕过", "csrf": "CSRF", "hpp": "参数污染",
     "redirect": "开放重定向", "crlf": "CRLF注入", "headerinj": "邮件头注入",
     "cachepoison": "缓存投毒", "cachedeception": "缓存欺骗", "csvinj": "CSV公式注入",
@@ -64,7 +68,7 @@ DISPLAY = {
     "lfi": "LFI/命令注入", "phpwrapper": "PHP包装器", "traversal": "路径穿越",
     "xxe": "XXE注入", "ssrf": "SSRF", "log4shell": "Log4Shell",
     "exposure": "敏感路径暴露", "poc": "PoC自动化验证", "logpoison": "日志投毒RCE",
-    "authz": "越权访问（双账号）",
+    "authz": "越权访问（双账号）", "httpsmuggle": "HTTP请求走私时序探测",
     "redis": "Redis未授权", "mysql": "MySQL弱口令", "tomcat": "Tomcat管理器",
     "activemq": "ActiveMQ文件写", "jolokia": "Jolokia", "nacos": "Nacos",
     "solr": "Solr模板注入", "es": "Elasticsearch",
@@ -231,7 +235,9 @@ PAYLOAD_TABLE = {
     "jolokia_exploit": ["LIST_PATHS"],
     "nacos_exploit": ["DEFAULT_CREDS"],
     "logpoison": ["LOG_PATHS", "FILE_PARAMS"],
-    "apispec": ["SPEC_PATHS"],
+    "apispec": ["SPEC_PATHS", "PARAM_ERROR_PATTERNS"],
+    "hpp": ["VARIANTS"],
+    "httpsmuggle": ["PROBES"],
     "authz": ["PROTECTED_HINTS"],
     "docker_exploit": ["API_PATHS", "ESCAPE_CHECKS"],
     "k8s_exploit": ["API_PATHS", "KUBELET_PATHS"],
@@ -244,6 +250,7 @@ PAYLOAD_TABLE = {
 # 未登记的模块按 HIGH 处理（宁可多跑，不漏中高危）。
 SEVERITY_CEILING = {
     "info": "INFO",
+    "waf": "INFO",
     "headerpolicy": "LOW",
     "hpp": "LOW",
     "cveversion": "LOW",
@@ -258,6 +265,7 @@ SEVERITY_CEILING = {
     "deserial": "HIGH",
     "session": "MEDIUM",
     "csrf": "MEDIUM",
+    "ratelimit": "LOW",
 }
 
 

@@ -54,3 +54,22 @@ skip = subdomain
 # oob_server  =
 # oob_listen  = 0.0.0.0:8888
 # render      = false
+
+# 23 项整合（A/B/C/D/E 组，均为可选，默认行为不变）
+# crtsh_enabled = true          # crt.sh 子域名查询
+# dirbust_level = standard      # quick/standard/deep
+# port_spec = 22,80,443,8000-8010
+# api_spec_file = openapi.json  # 或 api_spec_url（仅作用域内）
+# dict_dir = dicts              # python main.py --dict-init dicts 生成
+# yaml_rules_dir = rules        # 自定义 YAML 规则
+# proxy_pool = http://127.0.0.1:8080, http://127.0.0.1:8081
+# checkpoint_db = checkpoint.db # 断点续扫
+# incremental_db = incremental.db
+# fp_db = false_positives.db    # 误报规则库
+# report_lang = zh              # zh/en
+# delivery_out = delivery.zip
+# burp_import = burp.xml
+# burp_export = burp_issues.xml
+# webhook_url = https://example.com/hook
+# webhook_channel = generic     # dingtalk/feishu/wecom/generic
+# monitor_interval = 1h         # 持续监控（单目标）

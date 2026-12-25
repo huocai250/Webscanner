@@ -78,6 +78,144 @@ def _parallel_workers(cfg: ScanConfig) -> int:
     return max(1, min(want, max(2, int(cfg.threads or 10))))
 
 
+# ---- 23 项整合：断点续扫 / Burp 导入 / 误报套用（默认关闭） -------------
+def _checkpoint_open(cfg, plan):
+    """启用 --checkpoint-db 时打开任务状态库并裁剪已完成模块。
+
+    返回 (store, scan_id, plan)：未启用返回 (None, None, plan)。
+    续扫时恢复已存发现与爬虫状态（注入点/已发现 URL/指纹），
+    否则跳过 crawler 后后序注入类模块会失去输入。
+    """
+    if not getattr(cfg, "checkpoint_db", None):
+        return None, None, plan
+    from core.resume import ResumeStore
+    store = ResumeStore(cfg.checkpoint_db)
+    names = [getattr(c, "name", c.__name__) for c in plan]
+    scan_id = store.create_scan(
+        cfg.normalized_target(), tasks=names,
+        resume_id=getattr(cfg, "checkpoint_id", None) or None)
+    cfg.checkpoint_id = scan_id          # 回写供 CLI 打印续扫提示
+    remaining = set(store.remaining(scan_id, names))
+    skipped = [n for n in names if n not in remaining]
+    if skipped:
+        log("INFO", f"断点续扫 {scan_id}：跳过已完成 {len(skipped)} 个模块"
+                    f"（{', '.join(skipped[:8])}）")
+    else:
+        log("INFO", f"断点续扫已启用：checkpoint_id={scan_id}"
+                    f"（中断后 --checkpoint-db {cfg.checkpoint_db} "
+                    f"--checkpoint-id {scan_id} 续扫）")
+    return store, scan_id, [c for c in plan
+                            if getattr(c, "name", c.__name__) in remaining]
+
+
+def _checkpoint_restore(store, scan_id, ctx, result):
+    """把检查点里已存的发现/爬虫状态恢复进本次结果与上下文。"""
+    restored = 0
+    for d in store.findings(scan_id):
+        if not isinstance(d, dict) or not d.get("category"):
+            continue
+        http = d.get("http") or {}
+        if result.add(d["category"], d.get("severity", "INFO"),
+                      d.get("detail", ""), evidence=d.get("evidence", ""),
+                      url=d.get("url", ""),
+                      confidence=d.get("confidence", "确认"),
+                      http_request=http.get("request", ""),
+                      http_response=http.get("response", "")):
+            restored += 1
+    state = store.load_state(scan_id, "ctx", {}) or {}
+    for ip in state.get("injection_points", []) or []:
+        if isinstance(ip, dict) and ip.get("url"):
+            ctx.add_injection_point(ip["url"], ip.get("method", "GET"),
+                                    ip.get("params") or {},
+                                    ip.get("source", "checkpoint"))
+    for url in state.get("discovered_urls", []) or []:
+        ctx.add_discovered_url(url)
+    for fp in state.get("fingerprints", []) or []:
+        if isinstance(fp, dict) and fp.get("name"):
+            ctx.add_fingerprint(fp["name"], fp.get("category", ""),
+                                fp.get("version", ""))
+    if restored or state:
+        log("INFO", f"检查点恢复：发现 {restored} 条 / "
+                    f"注入点 {len(ctx.injection_points)} 个")
+
+
+def _checkpoint_save(store, scan_id, ctx, result):
+    """每模块后落盘发现与爬虫状态（指纹去重，中断不丢）。"""
+    if store is None:
+        return
+    try:
+        for finding in list(result.findings):
+            store.record_finding(scan_id, finding)
+        store.save_state(scan_id, "ctx", {
+            "injection_points": list(ctx.injection_points),
+            "discovered_urls": list(ctx.discovered_urls),
+            "fingerprints": list(ctx.fingerprints),
+        })
+    except Exception as e:                       # noqa: BLE001 存档不拖垮扫描
+        log("WARN", f"检查点保存失败: {e}")
+
+
+def _burp_seed(cfg, ctx):
+    """--burp-import：流量种子 URL 登记为已发现/注入点（仅作用域内）。"""
+    if not getattr(cfg, "burp_import", None):
+        return
+    try:
+        from utils.burp import burp_seed_urls, import_burp_traffic
+        from utils.http import strip_query, url_params
+        seeds = burp_seed_urls(import_burp_traffic(cfg.burp_import))
+    except Exception as e:                       # noqa: BLE001
+        log("WARN", f"Burp 导入失败（流量种子跳过）: {e}")
+        return
+    added = 0
+    for url in seeds:
+        if not cfg.in_scope(url):
+            continue
+        ctx.add_discovered_url(url)
+        params = url_params(url)
+        if params:
+            ctx.add_injection_point(strip_query(url), "GET", params, "burp")
+        added += 1
+    if seeds:
+        log("INFO", f"Burp 流量导入：{len(seeds)} 条种子，"
+                    f"作用域内登记 {added} 条")
+
+
+def _burp_merge_issues(cfg, result):
+    """--burp-import：Burp Scanner 问题并入本次结果。"""
+    if not getattr(cfg, "burp_import", None):
+        return
+    try:
+        from utils.burp import import_issues_into_result
+        added = import_issues_into_result(result, cfg.burp_import)
+        if added:
+            log("INFO", f"Burp 问题并入：新增 {added} 条发现")
+    except Exception as e:                       # noqa: BLE001
+        log("WARN", f"Burp 问题导入失败: {e}")
+
+
+def _apply_false_positives(cfg, result):
+    """--fp-db：套用误报规则（同类降级 / 精确抑制）。"""
+    fp_db = getattr(cfg, "fp_db", None)
+    if not fp_db:
+        return
+    import os
+    if not os.path.exists(fp_db):
+        log("WARN", f"误报规则库不存在，跳过套用: {fp_db}")
+        return
+    try:
+        from core.false_positive import FalsePositiveStore
+        store = FalsePositiveStore(fp_db)
+        try:
+            outcome = store.apply_to_result(result)
+        finally:
+            store.close()
+        if outcome["suppressed"] or outcome["downgraded"]:
+            log("INFO", f"误报规则套用：抑制 {outcome['suppressed']} 条，"
+                        f"同类降级 {outcome['downgraded']} 条")
+    except Exception as e:                       # noqa: BLE001
+        log("WARN", f"误报规则套用失败: {e}")
+
+
 def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
     """对单个目标执行完整扫描并返回结果。"""
     result = ScanResult(cfg.normalized_target(),
@@ -96,6 +234,10 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
             log("WARN", f"续跑基线加载失败: {_e}")
     ctx = ScanContext(cfg, result)
     plan = build_plan(cfg)
+    ck_store, ck_id, plan = _checkpoint_open(cfg, plan)
+    if ck_store is not None:
+        _checkpoint_restore(ck_store, ck_id, ctx, result)
+    _burp_seed(cfg, ctx)
     total = len(plan)
     counter = {"i": 0}
 
@@ -114,11 +256,18 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
             if verbose:
                 log("INFO", f"✔ 完成 [{cn}] 用时 {cost:.1f}s"
                             f" | 累计发现 {len(result.findings)}")
+            if ck_store is not None:
+                ck_store.mark_done(ck_id, name,
+                                   result={"findings": len(result.findings)})
         except KeyboardInterrupt:
             log("WARN", "用户中断，生成当前报告...")
             raise
         except Exception as e:                    # noqa: BLE001
             log("WARN", f"模块 [{cn}] 异常: {e}")
+            if ck_store is not None:
+                ck_store.mark_failed(ck_id, name, e)
+        finally:
+            _checkpoint_save(ck_store, ck_id, ctx, result)
         if progress:
             try:
                 progress(cn, i, total, len(result.findings))
@@ -146,7 +295,9 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
             for cls in plan:
                 run_module(cls)
     except KeyboardInterrupt:
-        pass
+        interrupted = True
+    else:
+        interrupted = False
 
     # 攻击链：先按发现补跑后续模块，再汇总成链
     if getattr(cfg, "chains", True):
@@ -160,6 +311,20 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
                             + "；".join(c["name"] for c in result.chains))
         except Exception as e:                    # noqa: BLE001
             log("WARN", f"攻击链组装失败: {e}")
+
+    _burp_merge_issues(cfg, result)
+    _apply_false_positives(cfg, result)
+    _checkpoint_save(ck_store, ck_id, ctx, result)
+    if ck_store is not None:
+        try:
+            if interrupted:
+                ck_store.interrupt_scan(ck_id)
+                log("INFO", f"检查点已保存（interrupted）：--checkpoint-db "
+                            f"{cfg.checkpoint_db} --checkpoint-id {ck_id} 续扫")
+            else:
+                ck_store.finish_scan(ck_id)
+        finally:
+            ck_store.close()
 
     result.store = ctx.store
     if ctx.store:

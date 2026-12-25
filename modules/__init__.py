@@ -55,6 +55,7 @@ from modules.log4shell      import Log4ShellScanner
 from modules.upload         import UploadScanner
 from modules.logpoison      import LogPoisonScanner
 from modules.authz          import AuthzScanner
+from modules.httpsmuggle    import HTTPSmuggleScanner
 from modules.redis_exploit  import RedisExploitScanner
 from modules.mysql_exploit  import MySQLExploitScanner
 from modules.tomcat_exploit import TomcatExploitScanner
@@ -71,6 +72,13 @@ from modules.reuse          import ReuseScanner
 from modules.subdomain      import SubdomainScanner
 from modules.ports          import PortScanner
 from modules.dirbust        import DirBuster
+from modules.oauth_misconfig import OAuthMisconfigScanner
+from modules.rate_limit     import RateLimitScanner
+from modules.mass_assignment import MassAssignmentScanner
+from modules.backup_files   import BackupFilesScanner
+from modules.debug_endpoints import DebugEndpointsScanner
+from modules.custom_rules   import YamlRulesScanner
+from modules.waf            import WAFScanner
 
 __all__ = [
     "Crawler", "InfoGatherer", "Fingerprinter", "CVEVersionScanner",
@@ -91,10 +99,12 @@ __all__ = [
     "XPathInjectionScanner", "XSSScanner", "SSIScanner", "ProtoPollutionScanner",
     "ELInjectionScanner", "LFIScanner", "PHPWrapperScanner", "PathTraversalScanner",
     "XXEScanner", "SSRFScanner", "Log4ShellScanner", "UploadScanner",
-    "LogPoisonScanner", "AuthzScanner", "RedisExploitScanner", "MySQLExploitScanner",
+    "LogPoisonScanner", "AuthzScanner", "HTTPSmuggleScanner", "RedisExploitScanner", "MySQLExploitScanner",
     "TomcatExploitScanner", "ActiveMQExploitScanner", "JolokiaExploitScanner",
     "NacosExploitScanner", "SolrExploitScanner", "ElasticsearchExploitScanner",
     "DockerScanner", "K8sScanner", "SSHScanner", "SMBScanner", "ReuseScanner",
     "SubdomainScanner",
-    "PortScanner", "DirBuster",
+    "PortScanner", "DirBuster", "WAFScanner",
+    "OAuthMisconfigScanner", "RateLimitScanner", "MassAssignmentScanner",
+    "BackupFilesScanner", "DebugEndpointsScanner", "YamlRulesScanner",
 ]

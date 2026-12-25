@@ -1,0 +1,60 @@
+# 自定义 YAML 规则示例（E22）—— 写规则、不写代码
+# 语法与安全边界见 core/yaml_rules.py 头部说明。
+# 本目录 rules/ 会被 modules/custom_rules.py 默认加载；
+# 也可以把自己的规则文件放进来，或用配置 yaml_rules_dir 指向别处。
+# 注意：方法只允许 GET/HEAD/OPTIONS，路径只能是站内相对路径，
+# 身份/伪造类请求头（Cookie/Authorization/Host/Origin…）会被拒绝。
+
+rules:
+  # 例 1：只看首页响应头 —— 被动模式下也能跑（不发新请求，只看基线）
+  - id: example-server-version-header
+    name: Server 头暴露具体版本
+    severity: low
+    category: 信息泄露
+    request:
+      method: GET
+      path: /
+    matchers_condition: and
+    matchers:
+      - type: regex
+        part: header
+        regex: "Server:\\s*\\S+/\\d"
+    detail: Server 响应头暴露了服务器软件及版本号，便于攻击者对号入座找已知漏洞
+    remediation: 关闭 Server 头的版本输出（如 server_tokens off）
+
+  # 例 2：首页正文里的调试字样 —— 同样只看基线
+  - id: example-debug-banner-on-home
+    name: 首页出现调试/开发环境字样
+    severity: medium
+    category: 配置错误
+    request:
+      method: GET
+      path: /
+    matchers:
+      - type: word
+        words: ["DEBUG = True", "debug mode is on", "开发环境", "测试环境"]
+        condition: or
+    detail: 首页出现调试/开发环境字样，生产环境可能开启了调试模式
+    remediation: 生产环境关闭调试模式并移除环境标识
+
+  # 例 3：猜路径规则 —— 默认禁用，改成你自己站点的路径再启用。
+  # 非被动模式下才会发请求（被动模式自动跳过猜路径规则）。
+  - id: example-custom-admin-path
+    name: 自定义后台路径未授权可达（示例，默认禁用）
+    severity: medium
+    category: 配置错误
+    enabled: false
+    request:
+      method: GET
+      path: /my-admin/
+    matchers_condition: and
+    matchers:
+      - type: status
+        status: [200]
+      - type: word
+        words: ["后台管理", "admin console"]
+        condition: or
+      - type: absent
+        words: ["login", "登录", "sign in"]
+    detail: 自定义后台路径未登录即可打开且出现管理界面字样
+    remediation: 后台路径应强制登录鉴权，不要只靠路径保密

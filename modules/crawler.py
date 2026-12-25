@@ -37,6 +37,22 @@ class Crawler(BaseScanner):
         queue = deque([(seed, 0)])
         visited = set()
         page_count = 0
+        # 增量扫描（--incremental-db，默认关闭）：页面指纹未变的
+        # 不再登记注入点/表单（后序模块只测变化页面），但仍跟随
+        # 其链接以免漏掉新页面；种子页始终登记。
+        incr_store = None
+        incr_unchanged = 0
+        if getattr(cfg, "incremental_db", None):
+            try:
+                from core.incremental import IncrementalStore
+                incr_store = IncrementalStore(
+                    cfg.incremental_db,
+                    near_threshold=getattr(cfg, "incremental_near", None))
+                log("INFO", f"增量扫描已启用：{cfg.incremental_db}"
+                            f"（已登记 {incr_store.stats(cfg.normalized_target())['pages']} 页）")
+            except Exception as e:               # noqa: BLE001
+                log("WARN", f"增量指纹库打开失败，按全量扫描: {e}")
+                incr_store = None
 
         while queue and page_count < cfg.max_urls:
             url, depth = queue.popleft()
@@ -52,8 +68,19 @@ class Crawler(BaseScanner):
             # （/api/users?id=1）等非 HTML 资源同样是注入点/越权
             # 对比目标，此前在登记前就 continue 把它们全丢了。
             # 注意 bool(r) 是 status<400，404/500 页面也要登记。
-            self._register_url(norm)
-            self.ctx.add_discovered_url(norm)
+            unchanged = False
+            if incr_store is not None and norm != seed.split("#")[0]:
+                try:
+                    verdict = incr_store.check_response(
+                        cfg.normalized_target(), norm, r)
+                    unchanged = not verdict.changed
+                except Exception:                # noqa: BLE001
+                    unchanged = False
+            if unchanged:
+                incr_unchanged += 1
+            else:
+                self._register_url(norm)
+                self.ctx.add_discovered_url(norm)
             if "text/html" not in r.headers.get("Content-Type", ""):
                 continue
             page_count += 1
@@ -65,7 +92,8 @@ class Crawler(BaseScanner):
                     log("INFO", f"渲染后 DOM {len(rendered)} 字节"
                                 f"（静态 {len(html)} 字节）")
                     html = rendered
-            self._register_forms(html, norm)
+            if not unchanged:
+                self._register_forms(html, norm)
 
             if depth < cfg.max_depth:
                 for link in extract_links(html, norm):
@@ -74,6 +102,11 @@ class Crawler(BaseScanner):
 
         if renderer is not None:
             renderer.close()
+        if incr_store is not None:
+            if incr_unchanged:
+                log("INFO", f"增量扫描：{incr_unchanged} 个页面未变化，"
+                            "已跳过其注入点登记")
+            incr_store.close()
         log("OK", f"爬取完成：{page_count} 个页面，"
                   f"{len(self.ctx.injection_points)} 个注入点")
         self.ctx.result.add("信息收集", "INFO",

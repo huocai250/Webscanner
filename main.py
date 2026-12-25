@@ -279,6 +279,90 @@ def parse_args():
                       help="输出自检信息（模块数 / 规则数 / 分类数）后退出")
     misc.add_argument("-y", "--yes", action="store_true", help="跳过授权确认（自动化用）")
 
+    v15 = p.add_argument_group("23 项整合（资产/API/报告/交付/监控）")
+    v15.add_argument("--lang", choices=["zh", "en", "zh-cn", "en-us"],
+                     metavar="LANG",
+                     help="报告语言 zh/en（默认 zh；en 时 HTML/MD 走多语言模板）")
+    v15.add_argument("--delivery", metavar="ZIP",
+                     help="交付包 zip（报告+证据+原始数据，含 sha256 清单）")
+    v15.add_argument("--burp-import", metavar="XML",
+                     help="导入 Burp XML：流量作种子、Scanner 问题并入结果"
+                          "（无目标时以首条种子为目标）")
+    v15.add_argument("--burp-export", metavar="XML",
+                     help="把发现导出为 Burp issues XML")
+    v15.add_argument("--webhook", metavar="URL",
+                     help="扫描完成通知 Webhook（钉钉/飞书/企业微信/通用）")
+    v15.add_argument("--webhook-channel",
+                     choices=["dingtalk", "feishu", "wecom", "generic"],
+                     help="Webhook 通道（默认 generic）")
+    v15.add_argument("--webhook-secret", metavar="SECRET",
+                     help="钉钉/飞书 Webhook 签名密钥")
+    v15.add_argument("--monitor-interval", metavar="INTERVAL",
+                     help="持续监控：定时重扫间隔，如 300/5m/1h"
+                          "（新增发现告警，配合 --webhook）")
+    v15.add_argument("--monitor-state", metavar="JSON",
+                     help="监控基线状态文件（默认 monitor_state.json）")
+    v15.add_argument("--monitor-runs", type=_num_type("monitor_runs", int),
+                     metavar="N", help="监控轮数上限（默认持续到 Ctrl-C）")
+    v15.add_argument("--api-spec", metavar="FILE|URL",
+                     help="导入 OpenAPI/Swagger 规范（本地文件或作用域内 URL），"
+                          "逐接口测参")
+    v15.add_argument("--api-param-max", type=_num_type("api_param_max", int),
+                     metavar="N", help="API 逐接口测参请求上限（0=默认 60）")
+    v15.add_argument("--dict-dir", metavar="DIR",
+                     help="字典目录（dict_manager 管理；dirbust 读 dirs.txt）")
+    v15.add_argument("--dict-init", metavar="DIR",
+                     help="把内置种子字典落盘到该目录后退出")
+    v15.add_argument("--yaml-rules", metavar="DIR|FILE",
+                     help="自定义 YAML 规则目录/文件（默认 rules/）")
+    v15.add_argument("--no-yaml-rules", action="store_true",
+                     help="禁用自定义 YAML 规则模块")
+    v15.add_argument("--no-crtsh", dest="crtsh", action="store_false",
+                     default=None, help="禁用 crt.sh 证书透明日志查询")
+    v15.add_argument("--crtsh-timeout",
+                     type=_num_type("crtsh_timeout", float), metavar="SEC",
+                     help="crt.sh 查询超时秒数（默认 15）")
+    v15.add_argument("--subdomain-max",
+                     type=_num_type("subdomain_max_candidates", int),
+                     metavar="N", help="子域名候选上限（默认 600）")
+    v15.add_argument("--port-spec", metavar="SPEC",
+                     help='自定义端口，如 "22,80,8000-8010"（默认内置表）')
+    v15.add_argument("--dirbust-level", choices=["quick", "standard", "deep"],
+                     help="目录字典分级（默认 standard）")
+    v15.add_argument("--dirbust-depth", type=_num_type("dirbust_depth", int),
+                     metavar="N", help="目录递归总层数（默认 2，<=1 不递归）")
+    v15.add_argument("--dirbust-max-requests",
+                     type=_num_type("dirbust_max_requests", int), metavar="N",
+                     help="目录枚举总请求上限（默认 1500）")
+    v15.add_argument("--smuggle-wait", type=_num_type("smuggle_wait", float),
+                     metavar="SEC", help="HTTP 走私探针等待上限秒（默认 6）")
+    v15.add_argument("--smuggle-threshold",
+                     type=_num_type("smuggle_threshold", float), metavar="SEC",
+                     help="HTTP 走私时序延迟阈值秒（默认 2）")
+    v15.add_argument("--plugin-market", metavar="CMD",
+                     choices=["list", "installed", "verify", "update"],
+                     help="插件市场：list/installed/verify/update 后退出")
+    v15.add_argument("--plugin-install", metavar="NAME",
+                     help="从插件市场索引安装插件后退出（加载仍需 --plugins）")
+    v15.add_argument("--plugin-uninstall", metavar="NAME",
+                     help="卸载市场安装的插件后退出")
+    v15.add_argument("--plugin-index", metavar="FILE|URL",
+                     help="插件市场索引（默认 plugins/index.example.json）")
+    v15.add_argument("--plugin-dir", metavar="DIR",
+                     help="插件安装目录（默认 plugins）")
+
+    # C 组：代理池 / 断点续扫 / 增量 / 重放 / 误报（各模块自带注册函数）
+    from core.proxy_pool import add_proxy_arguments
+    from core.resume import add_resume_arguments
+    from core.incremental import add_incremental_arguments
+    from core.false_positive import add_mark_fp_arguments
+    from utils.replay import add_replay_arguments
+    add_proxy_arguments(p)
+    add_resume_arguments(p)
+    add_incremental_arguments(p)
+    add_replay_arguments(p)
+    add_mark_fp_arguments(p)
+
     return p.parse_args()
 
 
@@ -362,6 +446,71 @@ def build_config(args, target: str) -> ScanConfig:
         cfg.mysql_passwords = _split(args.mysql_passwords)
     if getattr(args, "parallel", False): cfg.parallel = True
     if getattr(args, "chains", True) is False: cfg.chains = False
+
+    # ---- 23 项整合：A/B/C/D/E 组开关映射（未给则保持默认/配置文件值）----
+    ov("report_lang", getattr(args, "lang", None))
+    ov("delivery_out", getattr(args, "delivery", None))
+    ov("burp_import", getattr(args, "burp_import", None))
+    ov("burp_export", getattr(args, "burp_export", None))
+    ov("webhook_url", getattr(args, "webhook", None))
+    ov("webhook_channel", getattr(args, "webhook_channel", None))
+    ov("webhook_secret", getattr(args, "webhook_secret", None))
+    ov("monitor_interval", getattr(args, "monitor_interval", None))
+    ov("monitor_state", getattr(args, "monitor_state", None))
+    ov("monitor_runs", getattr(args, "monitor_runs", None))
+    ov("api_param_max", getattr(args, "api_param_max", None))
+    ov("dict_dir", getattr(args, "dict_dir", None))
+    ov("crtsh_timeout", getattr(args, "crtsh_timeout", None))
+    ov("subdomain_max_candidates", getattr(args, "subdomain_max", None))
+    ov("port_spec", getattr(args, "port_spec", None))
+    ov("dirbust_level", getattr(args, "dirbust_level", None))
+    ov("dirbust_depth", getattr(args, "dirbust_depth", None))
+    ov("dirbust_max_requests", getattr(args, "dirbust_max_requests", None))
+    ov("smuggle_wait", getattr(args, "smuggle_wait", None))
+    ov("smuggle_threshold", getattr(args, "smuggle_threshold", None))
+    ov("checkpoint_db", getattr(args, "checkpoint_db", None))
+    ov("checkpoint_id", getattr(args, "checkpoint_id", None))
+    ov("incremental_db", getattr(args, "incremental_db", None))
+    ov("incremental_near", getattr(args, "incremental_near", None))
+    ov("fp_db", getattr(args, "fp_db", None))
+    if getattr(args, "crtsh", None) is False:
+        cfg.crtsh_enabled = False
+    if getattr(args, "yaml_rules", None):
+        cfg.yaml_rules_dir = args.yaml_rules
+    if getattr(args, "no_yaml_rules", False):
+        cfg.yaml_rules_dir = ""          # 空串=禁用（custom_rules 约定）
+    api_spec = getattr(args, "api_spec", None)
+    if api_spec:
+        if api_spec.lower().startswith(("http://", "https://")):
+            cfg.api_spec_url = api_spec
+        else:
+            cfg.api_spec_file = api_spec
+    # 代理池：仅在显式给了池/文件时套用 CLI 策略参数，避免 argparse
+    # 默认值（round_robin/3/60）覆盖配置文件里写好的策略。
+    if getattr(args, "proxy_pool", None) or getattr(args, "proxy_file", None):
+        from core.proxy_pool import apply_proxy_args
+        try:
+            apply_proxy_args(cfg, args)
+        except Exception as e:                   # noqa: BLE001
+            log("ERROR", f"代理池参数无效，已停止扫描: {e}")
+            raise SystemExit(2) from None
+    # 组合校验：给了续扫 id / 增量阈值却没给库，静默失效比报错更危险
+    if cfg.checkpoint_id and not cfg.checkpoint_db:
+        log("ERROR", "--checkpoint-id 须配合 --checkpoint-db 使用")
+        raise SystemExit(2)
+    if cfg.incremental_near is not None and not cfg.incremental_db:
+        log("ERROR", "--incremental-near 须配合 --incremental-db 使用")
+        raise SystemExit(2)
+    if cfg.monitor_interval:
+        try:
+            from core.monitor import parse_interval
+            parse_interval(cfg.monitor_interval)
+        except ValueError as e:
+            log("ERROR", f"监控间隔无效，已停止扫描: {e}")
+            raise SystemExit(2) from None
+    if cfg.burp_import and not os.path.exists(cfg.burp_import):
+        log("ERROR", f"Burp 导入文件不存在，已停止扫描: {cfg.burp_import}")
+        raise SystemExit(2)
 
     if args.upload_probe_only: cfg.upload_probe_only = True
     if args.exploit is False:  cfg.exploit = False
@@ -473,7 +622,7 @@ def _restore_findings(saved):
             obj.evidence = snap
 
 
-def save_reports(cfg: ScanConfig, result, suffix: str = ""):
+def save_reports(cfg: ScanConfig, result, suffix: str = "", notify: bool = True):
     def path(base):
         if not base or not suffix:
             return base
@@ -482,10 +631,19 @@ def save_reports(cfg: ScanConfig, result, suffix: str = ""):
     saved = _redact_findings(result, getattr(cfg, "redact", False))
     tpl = {"title": getattr(cfg, "report_title", None) or "",
            "org": getattr(cfg, "report_org", None) or ""}
+    lang = getattr(cfg, "report_lang", "zh") or "zh"
     try:
         if cfg.json_out: save_json(result, path(cfg.json_out))
-        if cfg.html_out: save_html(result, path(cfg.html_out), template=tpl)
-        if cfg.md_out:   save_markdown(result, path(cfg.md_out))
+        if lang.lower().startswith("en"):
+            # 英文报告走多语言模板；中文（默认）保持原报告函数不变
+            from utils.report_i18n import save_report_i18n
+            if cfg.html_out:
+                save_report_i18n(result, path(cfg.html_out), lang="en")
+            if cfg.md_out:
+                save_report_i18n(result, path(cfg.md_out), lang="en")
+        else:
+            if cfg.html_out: save_html(result, path(cfg.html_out), template=tpl)
+            if cfg.md_out:   save_markdown(result, path(cfg.md_out))
         if cfg.csv_out:  save_csv(result, path(cfg.csv_out))
         if getattr(cfg, "sarif_out", None):
             save_sarif(result, path(cfg.sarif_out),
@@ -496,7 +654,45 @@ def save_reports(cfg: ScanConfig, result, suffix: str = ""):
                                         cfg.csv_out, getattr(cfg, "sarif_out", None),
                                         getattr(cfg, "pdf_out", None)]):
             auto = f"report_{suffix or datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
-            save_html(result, auto, template=tpl)
+            if lang.lower().startswith("en"):
+                from utils.report_i18n import save_report_i18n
+                save_report_i18n(result, auto, lang="en")
+            else:
+                save_html(result, auto, template=tpl)
+        if getattr(cfg, "delivery_out", None):
+            try:
+                from utils.delivery import build_delivery_package
+                pkg = build_delivery_package(
+                    result, path(cfg.delivery_out), lang=lang,
+                    redact=getattr(cfg, "redact", False))
+                log("INFO", f"交付包已生成: {pkg['path']}"
+                            f"（{len(pkg['entries'])} 个文件，"
+                            f"sha256={pkg['sha256'][:16]}…）")
+            except Exception as e:               # noqa: BLE001
+                log("WARN", f"交付包生成失败: {e}")
+        if getattr(cfg, "burp_export", None):
+            try:
+                from utils.burp import export_findings_to_burp_xml
+                export_findings_to_burp_xml(result, path(cfg.burp_export))
+                log("INFO", f"Burp issues XML 已导出: {path(cfg.burp_export)}")
+            except Exception as e:               # noqa: BLE001
+                log("WARN", f"Burp 导出失败: {e}")
+        if notify and getattr(cfg, "webhook_url", None):
+            # 在脱敏快照内发送：--redact 时通知文案同样不带凭据
+            try:
+                from utils.webhook import notify_scan_result
+                resp = notify_scan_result(
+                    cfg.webhook_url, result,
+                    channel=getattr(cfg, "webhook_channel", "generic")
+                    or "generic",
+                    secret=getattr(cfg, "webhook_secret", None))
+                if resp.get("ok"):
+                    log("INFO", f"Webhook 通知已发送"
+                                f"（{resp.get('channel')} HTTP {resp.get('status')}）")
+                else:
+                    log("WARN", f"Webhook 通知失败: {resp.get('error')}")
+            except Exception as e:               # noqa: BLE001
+                log("WARN", f"Webhook 通知失败: {e}")
     finally:
         _restore_findings(saved)
     store = getattr(result, "store", None)
@@ -588,13 +784,53 @@ def run_single(args):
                 f"（模板 + 敏感路径 + 指纹 + 载荷 + 端口 + 字典 + PoC）")
     log("INFO", f"时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
-    result = run_scan(cfg, verbose=True)
+    def scan_once():
+        result = run_scan(cfg, verbose=True)
+        raw(f"\n{Colors.PURPLE}{'─'*55}{Colors.RESET}")
+        print_terminal(result)
+        # 监控模式下完成通知改由新增发现告警承担，避免每轮刷屏
+        save_reports(cfg, result, notify=not cfg.monitor_interval)
+        if cfg.db_path or cfg.diff_scan:
+            _persist(cfg, result)
+        return result
 
-    raw(f"\n{Colors.PURPLE}{'─'*55}{Colors.RESET}")
-    print_terminal(result)
-    save_reports(cfg, result)
-    if cfg.db_path or cfg.diff_scan:
-        _persist(cfg, result)
+    if cfg.monitor_interval:
+        from core.monitor import Monitor
+        if cfg.checkpoint_db:
+            log("WARN", "监控与断点续扫同时启用：后续轮次会跳过已完成"
+                        "模块（检查点语义），如需每轮全量请去掉 --checkpoint-db")
+
+        def on_new(tgt, new_findings):
+            log("VULN", f"[监控] {tgt} 新增 {len(new_findings)} 条发现")
+            for item in new_findings[:10]:
+                log("VULN", f"  + [{item.get('severity')}] "
+                            f"{item.get('category')} {item.get('detail', '')[:80]}")
+            if cfg.webhook_url:
+                try:
+                    from utils.webhook import notify_new_findings
+                    resp = notify_new_findings(
+                        cfg.webhook_url, tgt, new_findings,
+                        channel=cfg.webhook_channel or "generic",
+                        secret=cfg.webhook_secret)
+                    if not resp.get("ok"):
+                        log("WARN", f"监控告警 Webhook 失败: {resp.get('error')}")
+                except Exception as e:           # noqa: BLE001
+                    log("WARN", f"监控告警 Webhook 失败: {e}")
+
+        state_path = cfg.monitor_state or "monitor_state.json"
+        log("INFO", f"持续监控已启用：间隔 {cfg.monitor_interval}，"
+                    f"基线 {state_path}"
+                    + (f"，共 {cfg.monitor_runs} 轮" if cfg.monitor_runs
+                       else "，Ctrl-C 停止"))
+        monitor = Monitor([target], lambda _t: scan_once(),
+                          interval=cfg.monitor_interval, on_new=on_new,
+                          state_path=state_path)
+        try:
+            monitor.run(max_runs=cfg.monitor_runs)
+        except KeyboardInterrupt:
+            log("WARN", "监控已停止")
+    else:
+        scan_once()
     colors.close()
 
 
@@ -628,8 +864,74 @@ def run_targets_file(args):
     colors.close()
 
 
+def _handle_standalone(args):
+    """独立子命令（不扫描）：返回退出码，未命中返回 None。"""
+    from core.false_positive import handle_mark_fp_args
+    code = handle_mark_fp_args(args)
+    if code != -1:
+        return code
+    from utils.replay import handle_replay_args
+    try:
+        code = handle_replay_args(args)
+    except (OSError, ValueError) as e:
+        raw(f"{Colors.RED}[!] 请求重放失败: {e}{Colors.RESET}")
+        return 2
+    if code != -1:
+        return code
+    if getattr(args, "list_checkpoints", False):
+        from core.resume import ResumeStore, default_path
+        db = getattr(args, "checkpoint_db", None) or default_path()
+        if not os.path.exists(db):
+            raw(f"检查点库不存在: {db}")
+            return 1
+        store = ResumeStore(db)
+        try:
+            scans = store.list_scans()
+            if not scans:
+                raw("检查点库为空")
+            for scan in scans:
+                prog = store.progress(scan["scan_id"])
+                raw(f"{scan['scan_id']}  [{scan['status']}]  {scan['target']}"
+                    f"  任务 {prog['finished']}/{prog['total']}"
+                    f"（{prog['percent']}%）")
+        finally:
+            store.close()
+        return 0
+    if getattr(args, "dict_init", None):
+        from utils.dict_manager import init_dicts
+        try:
+            outcome = init_dicts(args.dict_init)
+        except (OSError, ValueError) as e:
+            raw(f"{Colors.RED}[!] 字典初始化失败: {e}{Colors.RESET}")
+            return 2
+        raw(f"{Colors.GREEN}[+] 种子字典已落盘: {args.dict_init} {outcome}"
+            f"{Colors.RESET}")
+        return 0
+    plugin_cmd = getattr(args, "plugin_market", None)
+    if plugin_cmd or getattr(args, "plugin_install", None) \
+            or getattr(args, "plugin_uninstall", None):
+        from core.plugin_market import main as market_main
+        argv = []
+        if getattr(args, "plugin_install", None):
+            argv = ["install", args.plugin_install]
+        elif getattr(args, "plugin_uninstall", None):
+            argv = ["uninstall", args.plugin_uninstall]
+        else:
+            argv = [plugin_cmd]
+        if getattr(args, "plugin_index", None):
+            argv += ["--index", args.plugin_index]
+        if getattr(args, "plugin_dir", None):
+            argv += ["--dir", args.plugin_dir]
+        return market_main(argv)
+    return None
+
+
 def main():
     args = parse_args()
+
+    standalone = _handle_standalone(args)
+    if standalone is not None:
+        sys.exit(standalone)
 
     if getattr(args, "gen_payload", None):
         from modules.payloads import generate, JAVA_CHAINS, PHP_CHAINS
@@ -718,7 +1020,27 @@ def main():
         web_main(); return
 
     if args.targets:
+        if getattr(args, "monitor_interval", None):
+            raw(f"{Colors.RED}[!] --monitor-interval 仅支持单目标，"
+                f"不能与 -f 批量同时使用{Colors.RESET}")
+            sys.exit(2)
         run_targets_file(args); return
+
+    if not args.target and not args.input_request \
+            and getattr(args, "burp_import", None):
+        # 无目标时以 Burp 流量首条种子为目标（作用域随之锁定该主机）
+        try:
+            from utils.burp import burp_seed_urls, import_burp_traffic
+            seeds = burp_seed_urls(import_burp_traffic(args.burp_import))
+        except Exception as e:                   # noqa: BLE001
+            raw(f"{Colors.RED}[!] Burp 导入失败: {e}{Colors.RESET}")
+            sys.exit(2)
+        if not seeds:
+            raw(f"{Colors.RED}[!] Burp 文件无流量种子，请显式给出目标"
+                f"{Colors.RESET}")
+            sys.exit(2)
+        args.target = seeds[0]
+        raw(f"[*] 以 Burp 首条种子为目标: {args.target}")
 
     if not args.target and not args.input_request:
         raw("用法: python main.py <目标URL>  |  -r req.txt  |  -f targets.txt  |  --web")

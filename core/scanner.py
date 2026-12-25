@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlparse
 from core.config import MAX_THREADS, ScanConfig, USER_AGENTS
 from core.result import ScanResult
 from core import evidence as evidence_mod
+from core.proxy_pool import ProxyPool
 from core.oob import build_oob
 
 # 线程数硬上限见 core.config.MAX_THREADS（入口校验与此处钳制共用）
@@ -175,6 +176,20 @@ class ScanContext:
         # 连接可跨线程/跨模块 keep-alive 复用（cookie jar 仍各自独立）。
         self._adapter = build_adapter(config)
         self.session = build_session(config, adapter=self._adapter)
+        # 功能 11 代理池（可选）：配了 proxy_pool/proxy_file 才启用，
+        # 请求层逐请求轮换（见 BaseScanner._send_once）；未配时为
+        # None，行为与单 --proxy 完全一致。健康检查仅在显式开启
+        # proxy_health_check 时发探活请求，默认不产生额外流量。
+        self.proxy_pool = ProxyPool.from_config(config)
+        if self.proxy_pool is not None:
+            log("INFO", f"代理池已启用：{len(self.proxy_pool)} 个代理，"
+                        f"策略 {self.proxy_pool.strategy}")
+            if getattr(config, "proxy_health_check", False):
+                stats = self.proxy_pool.health_check(
+                    timeout=min(float(getattr(config, "timeout", 10) or 10), 10.0))
+                log("INFO", f"代理健康检查：可用 {stats['available']}/"
+                            f"{stats['total']}")
+        self._proxy_warned = False
         self.limiter = RateLimiter(config.rate)
         self._baseline: dict = {}
         self._baseline_lock = threading.Lock()
@@ -446,20 +461,50 @@ class BaseScanner:
         return False
 
     def _send_once(self, session, method: str, url: str, kwargs):
-        """单跳发送（限速 + 连接错误重试）；返回 Response 或 None。"""
+        """单跳发送（限速 + 连接错误重试），返回 Response 或 None。
+
+        功能 11 代理池：启用且调用方未显式传 proxies 时，每次尝试
+        （含重试与每个重定向跳）从池中轮换取一个代理注入；连接
+        失败记该代理一次失败并换下一个代理重试，成功清零其连续
+        失败。池中无可用代理时失败关闭返回 None，绝不退回直连
+        （配代理往往正是为了不暴露真实出口）。
+        """
+        import time
+        pool = getattr(self.ctx, "proxy_pool", None)
+        use_pool = pool is not None and "proxies" not in kwargs
         attempts = max(1, int(getattr(self.config, "retries", 0) or 0) + 1)
+        if use_pool:
+            # 代理挂掉时至少给池中每个代理一次机会（上限防失控）
+            attempts = max(attempts, min(len(pool), 8))
         for i in range(attempts):
             self.ctx.limiter.wait()
+            entry = None
+            send_kwargs = kwargs
+            if use_pool:
+                entry = pool.acquire()
+                if entry is None:
+                    if not getattr(self.ctx, "_proxy_warned", False):
+                        self.ctx._proxy_warned = True
+                        log("WARN", "代理池无可用代理（全部冷却/不健康），"
+                                    "请求已跳过，不退回直连")
+                    return None
+                send_kwargs = {**kwargs, "proxies": entry.as_requests_dict()}
+            started = time.monotonic()
             try:
-                resp = session.request(method, url, **kwargs)
-            except (requests.ConnectionError, requests.Timeout):
+                resp = session.request(method, url, **send_kwargs)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                # ProxyError 是 ConnectionError 子类，一并在此换代理重试
+                if entry is not None:
+                    pool.mark_failure(entry, exc)
                 if i < attempts - 1:
-                    import time
                     time.sleep(0.3 * (2 ** i))   # 指数退避
                     continue
                 return None
             except Exception:
                 return None
+            if entry is not None:
+                pool.mark_success(
+                    entry, latency_ms=(time.monotonic() - started) * 1000.0)
             self.result.incr_requests()
             polite_delay(self.config.delay, self.config.jitter)
             return resp

@@ -14,7 +14,6 @@ import re
 import sys
 import json
 import queue
-import threading
 import time
 import uuid
 
@@ -29,6 +28,7 @@ except ImportError:
 from core.config import ScanConfig
 from core.engine import run_scan
 from utils.report import save_html
+from webui.taskqueue import QueueFull, ScanQueue
 
 app = Flask(__name__)
 
@@ -42,6 +42,21 @@ MAX_THREADS = 256
 MAX_URLS = 100000
 MAX_RATE = 1000.0
 REPORT_DIR = os.environ.get("WVS_REPORT_DIR", "webui_reports")
+
+# 任务队列（E21）：限并发 + FIFO 排队，见 webui/taskqueue.py。
+# WVS_MAX_CONCURRENT 同时运行的扫描数（默认 2），
+# WVS_MAX_QUEUE 最多排队任务数（默认 20，满了 /scan 回 429）。
+def _env_int(name, default, low, high):
+    try:
+        return max(low, min(int(os.environ.get(name, "") or default), high))
+    except ValueError:
+        return default
+
+
+MAX_CONCURRENT = _env_int("WVS_MAX_CONCURRENT", 2, 1, 16)
+MAX_QUEUE = _env_int("WVS_MAX_QUEUE", 20, 0, 500)
+SCAN_QUEUE = ScanQueue(lambda job, report: _run_job(job, report),
+                       max_concurrent=MAX_CONCURRENT, max_queue=MAX_QUEUE)
 
 
 def _cleanup_scans():
@@ -173,6 +188,11 @@ a{color:var(--acc)}
   <table id="tbl"><thead><tr><th>等级</th><th>类别</th><th>问题</th><th>URL</th></tr>
   </thead><tbody id="rows"></tbody></table>
 </div>
+<div class="card">
+  <div class="status" id="qsummary">任务队列：加载中…</div>
+  <table><thead><tr><th>任务</th><th>目标</th><th>状态</th><th>进度</th><th></th></tr>
+  </thead><tbody id="qrows"></tbody></table>
+</div>
 <script>
 function esc(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;',
 '>':'&gt;','"':'&quot;'}[c]));}
@@ -196,7 +216,11 @@ function startScan(){
     poc:document.getElementById('poc').checked,
     poc_all:document.getElementById('pocall').checked,
     poc_tags:document.getElementById('poc_tags').value.trim()})})
-   .then(r=>r.json()).then(d=>{listen(d.id);})
+   .then(r=>r.json()).then(d=>{
+     if(d.error){alert(d.error);document.getElementById('go').disabled=false;return;}
+     document.getElementById('status').textContent=
+       d.status==='queued'?('排队中（第 '+d.position+' 位）…'):'准备中…';
+     listen(d.id);pollQueue();})
    .catch(e=>{alert('启动失败:'+e);document.getElementById('go').disabled=false;});
 }
 function listen(id){
@@ -208,14 +232,50 @@ function listen(id){
         '['+d.done+'/'+d.total+'] '+d.module+' · 已发现 '+d.findings+' 项';
       document.getElementById('fill').style.width=(100*d.done/d.total)+'%';
     }else if(d.type==='done'){
-      es.close();document.getElementById('go').disabled=false;
-      document.getElementById('status').textContent='扫描完成';
+      es.close();document.getElementById('go').disabled=false;pollQueue();
+      document.getElementById('status').textContent=
+        d.error?('扫描结束：'+d.error):'扫描完成';
       document.getElementById('fill').style.width='100%';
       render(d);
     }
   };
   es.onerror=()=>{es.close();document.getElementById('go').disabled=false;};
 }
+const QSTATE={queued:'排队中',running:'运行中',done:'完成',error:'出错',
+  cancelled:'已取消'};
+function pollQueue(){
+  fetch(withTok('/queue'),{headers:TOKEN?{'X-Auth-Token':TOKEN}:{}})
+   .then(r=>r.json()).then(d=>{
+     const c=d.counts;
+     document.getElementById('qsummary').textContent='任务队列：运行 '+
+       c.running+'/'+c.max_concurrent+' · 排队 '+c.queued+'/'+c.max_queue+
+       ' · 完成 '+c.done;
+     const tb=document.getElementById('qrows');tb.innerHTML='';
+     d.jobs.slice().reverse().slice(0,20).forEach(j=>{
+       const tr=document.createElement('tr');
+       const st=(QSTATE[j.status]||j.status)+
+         (j.status==='queued'&&j.position?'（第 '+j.position+' 位）':'');
+       const prog=j.progress&&j.progress.total?
+         j.progress.done+'/'+j.progress.total+' '+esc(j.progress.module||'')+
+         '（'+j.percent+'%）':'-';
+       tr.innerHTML='<td class="evi">'+esc(j.id)+'</td><td class="evi">'+
+         esc(j.target)+'</td><td>'+esc(st)+'</td><td>'+prog+'</td>';
+       const td=document.createElement('td');
+       if(j.status==='queued'){
+         const b=document.createElement('button');b.textContent='取消';
+         b.style.marginTop='0';b.onclick=()=>cancelJob(j.id);
+         td.appendChild(b);
+       }
+       tr.appendChild(td);tb.appendChild(tr);
+     });
+   }).catch(()=>{});
+}
+function cancelJob(id){
+  fetch(withTok('/cancel/'+id),{method:'POST',
+    headers:TOKEN?{'X-Auth-Token':TOKEN}:{}})
+   .then(r=>r.json()).then(()=>pollQueue()).catch(()=>{});
+}
+pollQueue();setInterval(pollQueue,2000);
 function render(d){
   document.getElementById('summary').innerHTML='风险评分 <b>'+d.score+'/100</b> ['+d.grade+
     '] · 发现 '+d.total_findings+' 项 · 耗时 '+d.elapsed+' · 请求 '+d.requests;
@@ -262,43 +322,99 @@ def scan():
     sid = uuid.uuid4().hex[:12]
     q = queue.Queue()
     SCANS[sid] = {"q": q, "result": None, "done": False, "touched": time.time()}
+    try:
+        job = SCAN_QUEUE.submit({"target": target, "cfg": cfg}, job_id=sid)
+    except QueueFull as e:
+        SCANS.pop(sid, None)
+        return jsonify({"error": str(e)}), 429
+    snap = SCAN_QUEUE.get(sid) or {}
+    return jsonify({"id": sid, "status": job.status,
+                    "position": snap.get("position")})
+
+
+def _run_job(job, report):
+    """队列 worker 实际执行一个扫描任务（原 /scan 的 worker 逻辑）。
+
+    progress 同时喂给队列（/queue 看进度）与 SSE 队列（页面实时进度）。
+    """
+    sid = job.id
+    cfg = job.payload["cfg"]
+    entry = SCANS.get(sid)
+    if entry is None:
+        return
+    q = entry["q"]
 
     def progress(cn, done, total, findings):
-        SCANS[sid]["touched"] = time.time()
-        q.put({"type": "progress", "module": cn, "done": done,
-               "total": total, "findings": findings})
+        entry["touched"] = time.time()
+        event = {"type": "progress", "module": cn, "done": done,
+                 "total": total, "findings": findings}
+        report(event)
+        q.put(event)
 
-    def worker():
+    try:
+        res = run_scan(cfg, progress=progress, verbose=False)
+        entry["result"] = res
+        report_url = None
         try:
-            res = run_scan(cfg, progress=progress, verbose=False)
-            SCANS[sid]["result"] = res
-            report_url = None
-            try:
-                os.makedirs(REPORT_DIR, exist_ok=True)
-                path = os.path.join(REPORT_DIR, f"report_{sid}.html")
-                save_html(res, path)
-                report_url = "/report/" + sid
-            except Exception:
-                pass
-            q.put({"type": "done", "score": res.risk_score(),
-                   "grade": res.risk_grade(), "elapsed": res.elapsed(),
-                   "requests": res.request_count,
-                   "total_findings": len(res.findings),
-                   "report_url": report_url,
-                   "findings": [f.to_dict() for f in res.findings]})
-        except Exception as e:
-            q.put({"type": "done", "score": 0, "grade": "错误",
-                   "elapsed": "-", "requests": 0, "total_findings": 0,
-                   "report_url": None, "findings": [],
-                   "error": str(e)})
-        finally:
-            if sid in SCANS:
-                SCANS[sid]["done"] = True
-                SCANS[sid]["touched"] = time.time()
-            q.put(None)
+            os.makedirs(REPORT_DIR, exist_ok=True)
+            path = os.path.join(REPORT_DIR, f"report_{sid}.html")
+            save_html(res, path)
+            report_url = "/report/" + sid
+        except Exception:
+            pass
+        q.put({"type": "done", "score": res.risk_score(),
+               "grade": res.risk_grade(), "elapsed": res.elapsed(),
+               "requests": res.request_count,
+               "total_findings": len(res.findings),
+               "report_url": report_url,
+               "findings": [f.to_dict() for f in res.findings]})
+    except Exception as e:
+        q.put({"type": "done", "score": 0, "grade": "错误",
+               "elapsed": "-", "requests": 0, "total_findings": 0,
+               "report_url": None, "findings": [],
+               "error": str(e)})
+        raise
+    finally:
+        entry["done"] = True
+        entry["touched"] = time.time()
+        q.put(None)
 
-    threading.Thread(target=worker, daemon=True).start()
-    return jsonify({"id": sid})
+
+@app.route("/queue")
+def queue_status():
+    """任务队列全景：计数 + 每个任务的状态/排队位置/进度。"""
+    return jsonify({"counts": SCAN_QUEUE.counts(),
+                    "jobs": SCAN_QUEUE.snapshot()})
+
+
+@app.route("/status/<sid>")
+def job_status(sid):
+    if not _valid_sid(sid):
+        return jsonify({"error": "任务不存在"}), 404
+    snap = SCAN_QUEUE.get(sid)
+    if snap is None:
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify(snap)
+
+
+@app.route("/cancel/<sid>", methods=["POST"])
+def cancel_job(sid):
+    """取消排队中的任务；运行中不强杀（409）。"""
+    if not _valid_sid(sid) or SCAN_QUEUE.get(sid) is None:
+        return jsonify({"error": "任务不存在"}), 404
+    if not SCAN_QUEUE.cancel(sid):
+        return jsonify({"error": "任务不在排队中，无法取消",
+                        "status": SCAN_QUEUE.get(sid)["status"]}), 409
+    entry = SCANS.get(sid)
+    if entry is not None:
+        entry["done"] = True
+        entry["touched"] = time.time()
+        entry["q"].put({"type": "done", "score": 0, "grade": "已取消",
+                        "elapsed": "-", "requests": 0, "total_findings": 0,
+                        "report_url": None, "findings": [],
+                        "error": "排队任务已取消"})
+        entry["q"].put(None)
+    return jsonify({"id": sid, "status": "cancelled"})
 
 
 @app.route("/stream/<sid>")
