@@ -1,0 +1,10 @@
+# 统一 LF 检出：避免 Windows autocrlf 把文本文件转成 CRLF，
+# 导致按内容哈希校验的文件（如 plugins/example_plugin.py 对照
+# plugins/index.example.json 里写死的 sha256）在 Windows 上对不上。
+*.py text eol=lf
+plugins/example_plugin.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.toml text eol=lf

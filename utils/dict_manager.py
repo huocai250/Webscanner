@@ -69,7 +69,8 @@ def normalize_entry(kind, raw):
         if "://" in text or text.startswith("//") or any(c.isspace() for c in text):
             return None
         text = text.lstrip("/")
-        if not text or ".." in text.split("/"):
+        # Windows 反斜杠同样是路径分隔符，校验前先归一化，防 ..\ 穿越漏检
+        if not text or ".." in text.replace("\\", "/").split("/"):
             return None
         return text
     if kind == "subdomains":

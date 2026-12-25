@@ -180,6 +180,11 @@ def _b64(text):
     return base64.b64encode(text.encode()).decode()
 
 
+# 预先算好：f-string 表达式内含反斜杠转义在 Python 3.10 是语法错误（3.12+ 才允许）
+_BURP_LOGIN_REQ_B64 = _b64(
+    "POST /login?a=1 HTTP/1.1\r\nHost: target.example\r\n\r\nuser=admin")
+_BURP_OK_RESP_B64 = _b64("HTTP/1.1 200 OK\r\n\r\nhello")
+
 BURP_ITEMS_XML = f"""<?xml version="1.0"?>
 <items burpVersion="2024.1">
   <item>
@@ -188,10 +193,10 @@ BURP_ITEMS_XML = f"""<?xml version="1.0"?>
     <host ip="1.2.3.4">target.example</host>
     <port>80</port><protocol>http</protocol><method>POST</method>
     <path>/login?a=1</path><extension>null</extension>
-    <request base64="true">{_b64("POST /login?a=1 HTTP/1.1\r\nHost: target.example\r\n\r\nuser=admin")}</request>
+    <request base64="true">{_BURP_LOGIN_REQ_B64}</request>
     <status>200</status><responselength>123</responselength>
     <mimetype>HTML</mimetype>
-    <response base64="true">{_b64("HTTP/1.1 200 OK\r\n\r\nhello")}</response>
+    <response base64="true">{_BURP_OK_RESP_B64}</response>
     <comment></comment>
   </item>
   <item>

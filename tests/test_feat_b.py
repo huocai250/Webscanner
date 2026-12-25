@@ -266,6 +266,9 @@ def test_dict_manager_import_merge_verify(tmp_path=None):
     stats = dm.import_dict(src, dest, kind="dirs")
     assert dm.load_dict(dest, "dirs") == ["admin", "login"]
     assert stats["parse"]["invalid"] == 2        # 绝对 URL + 穿越段
+    # Windows 反斜杠穿越同样拒绝
+    assert dm.normalize_entry("dirs", r"..\etc\passwd") is None
+    assert dm.normalize_entry("dirs", r"a\..\..\b") is None
     assert stats["parse"]["duplicate"] == 2
     ok, detail = dm.verify_dict(dest)
     assert ok and detail["count"] == 2

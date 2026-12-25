@@ -182,6 +182,8 @@ def test_yaml_rule_validation():
             {**ok, "request": {"method": "GET", "path": "https://evil/x"}},
             {**ok, "request": {"method": "GET", "path": "//evil/x"}},
             {**ok, "request": {"method": "GET", "path": "/../etc"}},
+            {**ok, "request": {"method": "GET", "path": r"/..\etc"}},
+            {**ok, "request": {"method": "GET", "path": r"..\etc"}},
             {**ok, "request": {"method": "GET", "path": "/",
                                "headers": {"Cookie": "a=b"}}},
             {**ok, "request": {"method": "GET", "path": "/",
@@ -319,8 +321,9 @@ def test_taskqueue_runner_error_marks_job():
     q = ScanQueue(boom, max_concurrent=1, max_queue=5)
     job = q.submit({"target": "http://a"})
     deadline = time.time() + 5
-    while time.time() < deadline and q.get(job.id)["status"] == "queued" \
-            or q.get(job.id)["status"] == "running":
+    while time.time() < deadline and (
+            q.get(job.id)["status"] == "queued"
+            or q.get(job.id)["status"] == "running"):
         if time.time() > deadline:
             break
         time.sleep(0.01)

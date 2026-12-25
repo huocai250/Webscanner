@@ -102,7 +102,8 @@ def validate_rule(rule) -> list:
     path = str(req.get("path") or "/")
     if "://" in path or path.startswith("//") or "\\" in path:
         p.append(f"path 必须是站内相对路径: {path!r}")
-    if ".." in path.split("/"):
+    # Windows 反斜杠同样是路径分隔符，校验前先归一化，防 ..\ 穿越漏检
+    if ".." in path.replace("\\", "/").split("/"):
         p.append(f"path 不允许 .. 段: {path!r}")
     headers = req.get("headers") or {}
     if not isinstance(headers, dict):
