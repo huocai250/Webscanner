@@ -12,7 +12,7 @@ GQL_PATHS = ["/graphql", "/api/graphql", "/v1/graphql", "/query", "/graphiql"]
 
 class GraphQLDeepScanner(BaseScanner):
     name = "graphqldeep"
-    passive = True
+    passive = False  # POST 猜端点/批处理/别名放大探测，非被动
 
     def run(self):
         log("INFO", "GraphQL 深度检测（建议泄露/批量/GET 查询）...")
@@ -28,7 +28,7 @@ class GraphQLDeepScanner(BaseScanner):
     def _find(self):
         for p in GQL_PATHS:
             r = self.post(self.url(p), json={"query": "{__typename}"})
-            if r and ("__typename" in (r.text or "") or "errors" in (r.text or "")
+            if r is not None and ("__typename" in (r.text or "") or "errors" in (r.text or "")
                       and "query" in (r.text or "").lower()):
                 return self.url(p)
         return None
@@ -36,7 +36,7 @@ class GraphQLDeepScanner(BaseScanner):
     def _suggestions(self, ep):
         # 字段拼写建议会泄露 schema，即使 introspection 关闭
         r = self.post(ep, json={"query": "{ __schemaa }"})
-        if r and re.search(r'Did you mean ["\']?__schema', r.text or "", re.I):
+        if r is not None and re.search(r'Did you mean ["\']?__schema', r.text or "", re.I):
             self.add("GraphQL", "MEDIUM",
                      "GraphQL 开启了字段建议（Did you mean），即使关闭 introspection 也会泄露 schema",
                      evidence=ep, url=ep, confidence="疑似")
@@ -45,14 +45,14 @@ class GraphQLDeepScanner(BaseScanner):
     def _get_query(self, ep):
         # GET 方式可执行查询 => 可能被 CSRF 利用
         r = self.get(ep + "?query=%7B__typename%7D")
-        if r and "__typename" in (r.text or ""):
+        if r is not None and "__typename" in (r.text or ""):
             self.add("GraphQL", "LOW",
                      "GraphQL 允许通过 GET 执行查询，可能被 CSRF 滥用",
                      evidence=ep, url=ep, confidence="疑似")
 
     def _batching(self, ep):
         r = self.post(ep, json=[{"query": "{__typename}"}, {"query": "{__typename}"}])
-        if r and (r.text or "").count("__typename") >= 2:
+        if r is not None and (r.text or "").count("__typename") >= 2:
             self.add("GraphQL", "LOW",
                      "GraphQL 支持查询批处理（array），可被用于放大暴力破解",
                      evidence=ep, url=ep, confidence="疑似")
@@ -61,7 +61,7 @@ class GraphQLDeepScanner(BaseScanner):
         # 别名放大：同一字段用多个别名重复请求，若被接受说明缺少查询成本限制
         aliases = " ".join(f"a{i}: __typename" for i in range(20))
         r = self.post(ep, json={"query": "{ %s }" % aliases})
-        if r and (r.text or "").count("Query") + (r.text or "").count("__typename") >= 10:
+        if r is not None and (r.text or "").count("Query") + (r.text or "").count("__typename") >= 10:
             self.add("GraphQL", "LOW",
                      "GraphQL 未限制字段别名重复（可构造别名放大查询），存在 DoS/资源耗尽面；"
                      "建议启用查询深度/成本限制",
@@ -80,7 +80,7 @@ class JWTAdvancedScanner(BaseScanner):
         for v in list(self.config.cookies.values()) + list(self.config.headers.values()):
             tokens += JWT_RE.findall(str(v))
         r = self.baseline(self.target)
-        if r:
+        if r is not None:
             blob = " ".join(f"{k}: {v}" for k, v in r.headers.items()) + (r.text or "")
             tokens += JWT_RE.findall(blob)
         seen = set()

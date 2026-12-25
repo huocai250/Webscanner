@@ -11,10 +11,13 @@ v12.2（config.exploit=True）：
   - UNION 联合查询判定（列数 1..10 逐位试探）+ 直接取 version()/database()/user()
   - MySQL 元数据枚举库表（information_schema），证明数据可实际取出
 """
+import html
 import re
 import time
 import statistics
-from core.scanner import BaseScanner
+from urllib.parse import unquote
+from core.baseline import new_pattern_hits
+from core.scanner import BaseScanner, follow_redirects_scoped
 from core.colors import log
 from utils.http import build_url
 
@@ -87,11 +90,21 @@ class SQLiScanner(BaseScanner):
         """
         from core.scanner import build_session
 
+        # 作用域逐跳校验：此前直连 session 自动跟随重定向，
+        # 302 到作用域外主机/端口也会照样请求（第三批残留）。
+        target = url if method == "POST" else build_url(url, params)
+        if not self.config.in_scope(target):
+            return None
         sess = build_session(self.config)
         try:
+            kwargs = {"timeout": self.timeout, "allow_redirects": False,
+                      "headers": {"Connection": "close"}}
             if method == "POST":
-                return sess.post(url, data=params, timeout=self.timeout)
-            return sess.get(build_url(url, params), timeout=self.timeout)
+                kwargs["data"] = params
+            resp, _hist, _m, _u, _kw = follow_redirects_scoped(
+                lambda m, u, kw: sess.request(m, u, **kw),
+                self.config.in_scope, method, target, kwargs)
+            return resp
         except Exception:
             return None
         finally:
@@ -135,8 +148,9 @@ class SQLiScanner(BaseScanner):
             if r is None:
                 continue
             body = r.text or ""
-            if payload.lower() in body.lower():
-                # 参数被原样回显（例如 /fetch?url=... 把整个 payload 打回页面），
+            if self._payload_reflected(payload, body, marks):
+                # 参数被回显（原样或 HTML 转义后，如搜索页把 q 转义
+                # 输出：' 变 &#x27;，原样比对绕不过去，标记串仍在），
                 # 标记串来自回显而不是 SQL 求值，不能算 UNION 注入
                 continue
             hit = [(i, m) for i, m in enumerate(marks, 1) if m in body and m not in base_text]
@@ -160,6 +174,28 @@ class SQLiScanner(BaseScanner):
     @staticmethod
     def _union_payload(prefix, exprs):
         return f"{prefix}' UNION SELECT " + ",".join(exprs) + "-- -"
+
+    @staticmethod
+    def _payload_reflected(payload, body, marks):
+        """payload 是否被页面回显（原样 / HTML 转义 / URL 编码 / 去引号）。
+
+        只比原样字符串会被转义回显绕过：q 经 html.escape 输出时
+        引号变 &#x27;，payload 全文不在正文里，但 wvsu 标记串
+        是纯字母数字、原样保留，看起来就像 UNION 求值结果。
+        先把正文 HTML 反转义 + URL 解码再比全文；另查
+        「UNION SELECT … 标记串」的近邻结构，覆盖引号被剥掉、
+        空格被改写的部分回显。真 UNION 求值只回标记串本身，
+        正文里不会出现这段 SQL 文本。
+        """
+        decoded = unquote(html.unescape(body or ""))
+        low = decoded.lower()
+        if payload.lower() in low:
+            return True
+        for mark in marks:
+            if re.search(r"union\W+select\b.{0,120}?" + re.escape(mark),
+                         low, re.S):
+                return True
+        return False
 
     def _union_extract(self, url, method, params, pname, prefix, cols, pos):
         """在回显列上取 version()/database()/user()。"""
@@ -201,38 +237,50 @@ class SQLiScanner(BaseScanner):
                  url=url, confidence="确认", tag=f"sqli-tables:{pname}@{url}")
 
     def _error_based(self, url, method, params, pname):
+        # 基线比对：先取原始参数响应，页面本身就带 SQL 报错文案
+        # （文档/错误页模板）时不能算注入——只认探针新触发的签名。
+        base = self._req(method, url, dict(params))
+        if base is None:
+            return False
+        base_text = base.text or ""
         for payload in ERROR_PAYLOADS:
             test = dict(params); test[pname] = payload
             r = self._req(method, url, test)
             if r is not None and not (r.text or "").strip():
                 r = self._fresh_req(method, url, test)
-            if r and self._has_sql_error(r.text or ""):
+            # 注意：bool(Response) 等价于 status<400，报错型 SQLi
+            # 的 500 响应真值是 False——此前 `if r` 把最典型的
+            # 报错页整个丢掉，只剩报错页返回 200 时才检出。
+            hits = new_pattern_hits(ERROR_PATTERNS, r.text or "",
+                                    base_text) if r is not None else []
+            if hits:
                 log("VULN", f"[报错注入] 参数: {pname} | Payload: {payload[:30]}")
                 self.add("SQL 注入", "CRITICAL",
                          f"[报错注入] 参数 '{pname}' 存在 SQL 注入",
-                         f"Payload: {payload} @ {url}", url=url)
+                         f"Payload: {payload} 新触发签名: {hits[0]} @ {url}",
+                         url=url)
                 return True
         return False
 
     def _boolean_based(self, url, method, params, pname):
         base = dict(params)
         base_r = self._req(method, url, base)
-        if not base_r:
+        if base_r is None:      # 非 2xx 基线也要比，不能用 Response 真值
             return False
-        base_len = len(base_r.text)
+        base_len = len(base_r.text or "")
         for true_p, false_p in BOOLEAN_PAYLOADS:
             t = dict(params); t[pname] = str(params.get(pname, "1")) + true_p
             f = dict(params); f[pname] = str(params.get(pname, "1")) + false_p
             tr = self._req(method, url, t)
             fr = self._req(method, url, f)
-            if tr and fr:
-                len_diff = abs(len(tr.text) - len(fr.text))
+            if tr is not None and fr is not None:
+                len_diff = abs(len(tr.text or "") - len(fr.text or ""))
                 # true 与基线接近、false 明显不同 → 疑似布尔盲注
-                if len_diff > 50 and abs(len(tr.text) - base_len) < 20:
+                if len_diff > 50 and abs(len(tr.text or "") - base_len) < 20:
                     log("VULN", f"[布尔盲注] 参数: {pname} | 响应长度差: {len_diff}")
                     self.add("SQL 注入", "HIGH",
                              f"[布尔盲注] 参数 '{pname}' 疑似布尔盲注",
-                             f"true_len={len(tr.text)} false_len={len(fr.text)} @ {url}",
+                             f"true_len={len(tr.text or '')} false_len={len(fr.text or '')} @ {url}",
                              url=url, confidence="疑似")
                     return True
         return False
@@ -253,7 +301,7 @@ class SQLiScanner(BaseScanner):
             start = time.time()
             r = self._req(method, url, test)
             elapsed = time.time() - start
-            if r and elapsed >= threshold:
+            if r is not None and elapsed >= threshold:
                 # 二次确认：用更长延迟再打一次，避免偶发网络抖动误报
                 confirm_payload = tmpl.format(d=DELAY + 2)
                 test[pname] = confirm_payload

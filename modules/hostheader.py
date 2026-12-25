@@ -15,12 +15,17 @@ class HostHeaderScanner(BaseScanner):
 
     def run(self):
         log("INFO", "Host 头注入检测...")
+        if getattr(self.config, "passive", False):
+            # 伪造 Host/X-Forwarded-Host 是主动注入探针，
+            # 方法是 GET 也不算被动（框架层同样会拦截）
+            log("SKIP", "被动模式跳过 Host 头注入探针")
+            return
         self._test_host_reflection()
         self._test_xfh()
 
     def _test_host_reflection(self):
         r = self.get(self.target, headers={"Host": EVIL_HOST})
-        if not r:
+        if r is None:
             return
         # 恶意 Host 出现在响应体（如绝对链接）或重定向 Location 中
         loc = r.headers.get("Location", "")
@@ -34,7 +39,7 @@ class HostHeaderScanner(BaseScanner):
 
     def _test_xfh(self):
         r = self.get(self.target, headers={"X-Forwarded-Host": EVIL_HOST})
-        if not r:
+        if r is None:
             return
         loc = r.headers.get("Location", "")
         if EVIL_HOST in loc or EVIL_HOST in (r.text or ""):

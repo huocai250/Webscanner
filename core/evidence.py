@@ -20,14 +20,60 @@ MAX_BODY = 4096
 MAX_HEADER_LINES = 40
 BUFFER_LIMIT = 400
 
-# 报告要给客户看，Authorization / Cookie / 密码类参数做脱敏
+# --redact 时用：凭据类字段做脱敏（默认不脱敏，原样保留便于复现）。
+# 此前只有「key=value」一种写法，JSON 体 {"password": "x"}、XML、
+# multipart 表单、JWT、URL 内嵌口令全部漏过 --redact 直接进报告。
+_SENSITIVE_KEY = (
+    r"[A-Za-z0-9_-]*?(?:password|passwd|pwd|passphrase|client[_-]?secret|"
+    r"secret[_-]?key|api[_-]?key|access[_-]?key|private[_-]?key|"
+    r"access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|"
+    r"session[_-]?id|credentials?|secret|token|authorization|cookie)"
+    r"(?:[_-][A-Za-z0-9_-]+)?(?![A-Za-z])"
+)
 _MASK_RULES = (
-    (re.compile(r"(?i)^(authorization|proxy-authorization)\s*:\s*(.+)$", re.M),
-     lambda m: f"{m.group(1)}: {_mask(m.group(2))}"),
-    (re.compile(r"(?i)^(cookie|set-cookie)\s*:\s*(.+)$", re.M),
-     lambda m: f"{m.group(1)}: {_mask(m.group(2), keep=10)}"),
-    (re.compile(r"(?i)(password|passwd|pwd|token|secret|api[_-]?key)=([^&\s\"']+)"),
-     lambda m: f"{m.group(1)}={_mask(m.group(2))}"),
+    # 私钥块（截断到 4KB 时可能没有 END 行，一并抹到文末）
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+                r"(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.S),
+     "***"),
+    # 凭据类请求/响应头整行
+    (re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|"
+                r"x-api-key|api-key|x-auth-token|x-access-token|"
+                r"x-csrf-token|x-xsrf-token)\s*:\s*.+$"),
+     lambda m: f"{m.group(1)}: ***"),
+    # JSON：{"password": "x"} / {"token": 123456}（含转义引号）
+    (re.compile(rf'(?i)("{_SENSITIVE_KEY}"\s*:\s*)"(?:\\.|[^"\\])*"'),
+     lambda m: f'{m.group(1)}"***"'),
+    (re.compile(rf"(?i)('{_SENSITIVE_KEY}'\s*:\s*)'(?:\\.|[^'\\])*'"),
+     lambda m: f"{m.group(1)}'***'"),
+    (re.compile(rf'(?i)("{_SENSITIVE_KEY}"\s*:\s*)(?:\d[\d.]*|true|false)'),
+     lambda m: f"{m.group(1)}***"),
+    # XML：<password>x</password>
+    (re.compile(rf"(?i)(<({_SENSITIVE_KEY})>)[^<]*(</\2>)"),
+     lambda m: f"{m.group(1)}***{m.group(3)}"),
+    # multipart 表单字段：name="password" 空行后一行是值
+    (re.compile(rf'(?i)(Content-Disposition:[^\n]*name="{_SENSITIVE_KEY}"'
+                r"[^\n]*\n(?:[^\n]*\n)*?\n)[^\n]+"),
+     lambda m: f"{m.group(1)}***"),
+    # Authorization 方案值散落在正文里
+    (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}"),
+     lambda m: f"{m.group(1)} ***"),
+    # JWT / 常见令牌前缀 / AWS AccessKeyId
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\."
+                r"[A-Za-z0-9_-]{4,}\b"), "***"),
+    (re.compile(r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|"
+                r"github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+                r"sk-[A-Za-z0-9_-]{20,})\b"), "***"),
+    # key="value" / key: 'value' 等带引号写法
+    (re.compile(rf'(?i)\b({_SENSITIVE_KEY})(\s*[=:]\s*)"[^"]*"'),
+     lambda m: f'{m.group(1)}{m.group(2)}"***"'),
+    (re.compile(rf"(?i)\b({_SENSITIVE_KEY})(\s*[=:]\s*)'[^']*'"),
+     lambda m: f"{m.group(1)}{m.group(2)}'***'"),
+    # 表单/查询串/纯文本：password=x、token: x
+    (re.compile(rf"(?i)\b({_SENSITIVE_KEY})(\s*[=:]\s*)([^\s&;,'\"<>]+)"),
+     lambda m: f"{m.group(1)}{m.group(2)}***"),
+    # URL 内嵌口令：https://user:pass@host
+    (re.compile(r"(://[^/\s:@]+:)[^/\s@]+(@)"),
+     lambda m: f"{m.group(1)}***{m.group(2)}"),
 )
 
 
@@ -39,7 +85,10 @@ def _mask(value: str, keep: int = 6) -> str:
 
 
 def redact(text: str) -> str:
-    """脱敏 Authorization / Cookie / 密码类字段。"""
+    """脱敏凭据类字段（头/JSON/XML/表单/JWT/URL 口令）。
+
+    只在 --redact 时调用；默认报告原样保留报文便于复现。
+    """
     if not text:
         return ""
     for pattern, repl in _MASK_RULES:
@@ -64,8 +113,12 @@ def _clip(text: str, limit: int = MAX_BODY) -> str:
     return text[:limit] + f"\n…（已截断，原始 {len(text)} 字节）"
 
 
-def dump_request(prepared) -> str:
-    """把 requests.PreparedRequest 还原成可复制的原始请求报文。"""
+def dump_request(prepared, redact_secrets: bool = False) -> str:
+    """把 requests.PreparedRequest 还原成可复制的原始请求报文。
+
+    默认原样保留 Authorization/Cookie（报告要能贴进 Burp 复现）；
+    redact_secrets=True（CLI --redact）才脱敏。
+    """
     if prepared is None:
         return ""
     try:
@@ -85,13 +138,17 @@ def dump_request(prepared) -> str:
             lines.append(body)
         header_block = "\n".join(lines[:MAX_HEADER_LINES] + (
             ["…（请求头过多，已省略）"] if len(lines) > MAX_HEADER_LINES else []))
-        return redact(_clip(header_block))
+        text = _clip(header_block)
+        return redact(text) if redact_secrets else text
     except Exception:                           # noqa: BLE001
         return ""
 
 
-def dump_response(resp) -> str:
-    """把 requests.Response 还原成原始响应报文（含状态行与响应头）。"""
+def dump_response(resp, redact_secrets: bool = False) -> str:
+    """把 requests.Response 还原成原始响应报文（含状态行与响应头）。
+
+    默认原样保留 Set-Cookie 等；redact_secrets=True 才脱敏。
+    """
     if resp is None:
         return ""
     try:
@@ -109,7 +166,8 @@ def dump_response(resp) -> str:
         if body:
             lines.append("")
             lines.append(body)
-        return redact(_clip("\n".join(lines)))
+        text = _clip("\n".join(lines))
+        return redact(text) if redact_secrets else text
     except Exception:                           # noqa: BLE001
         return ""
 
@@ -130,39 +188,26 @@ class EvidenceStore:
             if len(self._items) > self._limit:
                 del self._items[: len(self._items) - self._limit]
 
-    def get(self, url: str) -> tuple:
-        """返回 (request, response)，找不到返回 ("", "")。"""
+    def get(self, url: str, method: str = None) -> tuple:
+        """返回与 url 完全一致的那次交换 (request, response)。
+
+        只认同请求：此前依次回落「忽略查询串」「同主机最近一次」，
+        并发扫描时附到发现上的经常是别的参数点/别的模块的报文，
+        贴进 Burp 复现的是另一个请求（张冠李戴）。宁可没有报文，
+        不能附错报文。scheme/host 大小写与默认端口做归一化，
+        path/query 必须逐字一致。
+        """
         if not url:
             return "", ""
+        key = _url_key(url)
+        want_method = method.upper() if method else None
         with self._lock:
             items = list(self._items)
-        if not items:
-            return "", ""
-
-        # 1) URL 完全一致（取最近一次）
-        for method, item_url, req, resp in reversed(items):
-            if item_url == url:
+        for item_method, item_url, req, resp in reversed(items):
+            if want_method and item_method != want_method:
+                continue
+            if _url_key(item_url) == key:
                 return req, resp
-
-        # 2) 忽略查询串后一致
-        base = url.split("?", 1)[0]
-        if base != url:
-            for method, item_url, req, resp in reversed(items):
-                if item_url.split("?", 1)[0] == base:
-                    return req, resp
-
-        # 3) 同主机最近一次（很多模块用 self.target 上报，而证据来自更深一层的 URL）
-        try:
-            host = urlsplit(url).netloc.lower()
-        except ValueError:
-            host = ""
-        if host:
-            for method, item_url, req, resp in reversed(items):
-                try:
-                    if urlsplit(item_url).netloc.lower() == host:
-                        return req, resp
-                except ValueError:
-                    continue
         return "", ""
 
     def last(self) -> tuple:
@@ -181,12 +226,38 @@ class EvidenceStore:
             return len(self._items)
 
 
+def _url_key(url: str) -> tuple:
+    """URL 归一化键：scheme/host 小写、去默认端口与 fragment。"""
+    try:
+        p = urlsplit(url or "")
+        port = p.port
+    except ValueError:
+        return ("", "", url or "", "")
+    scheme = (p.scheme or "").lower()
+    if (scheme, port) in (("http", 80), ("https", 443)):
+        port = None
+    host = (p.hostname or "").lower().rstrip(".")
+    netloc = f"{host}:{port}" if port else host
+    return scheme, netloc, p.path or "/", p.query or ""
+
+
 def attach(scanner, url: str = "") -> dict:
-    """给 BaseScanner.add 用的便捷入口：取不到就返回空字段。"""
-    store = getattr(getattr(scanner, "ctx", None), "evidence", None)
+    """给 BaseScanner.add 用的便捷入口：只附同一次请求的报文。
+
+    优先本线程刚发出的那次交换（并发下同 URL 多个参数点互不串），
+    其次按 URL 精确反查缓冲；都不命中返回空字段，不回落同主机。
+    """
+    ctx = getattr(scanner, "ctx", None)
+    store = getattr(ctx, "evidence", None)
     if store is None:
         return {"http_request": "", "http_response": ""}
-    req, resp = store.get(url or getattr(scanner, "target", ""))
+    want = url or getattr(scanner, "target", "")
+    last = getattr(getattr(ctx, "_tls", None), "last_evidence", None)
+    if last and want:
+        urls, req, resp = last
+        if any(_url_key(u) == _url_key(want) for u in urls):
+            return {"http_request": req, "http_response": resp}
+    req, resp = store.get(want)
     if not req and not resp:
         return {"http_request": "", "http_response": ""}
     return {"http_request": req, "http_response": resp}

@@ -57,7 +57,7 @@ class VerbTamperingScanner(BaseScanner):
 
     def _method_override(self):
         base = self.baseline(self.target)
-        if not base:
+        if base is None:
             return
         for h in OVERRIDE_HEADERS:
             # 用覆盖头声明成 DELETE，但实际发 GET —— 若响应显著变化说明被解析

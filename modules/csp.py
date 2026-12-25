@@ -23,7 +23,7 @@ class CSPScanner(BaseScanner):
     def run(self):
         log("INFO", "CSP 深度评估...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             return
         headers = {k.lower(): v for k, v in r.headers.items()}
         csp = headers.get("content-security-policy", "")
@@ -76,7 +76,7 @@ class CookieScanner(BaseScanner):
     def run(self):
         log("INFO", "Cookie 深度分析（前缀/SameSite/作用域）...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             return
         # v14: requests 会把多条 Set-Cookie 合并成一行，用 iter_set_cookies 逐条解析
         cookies = list(iter_set_cookies(r))

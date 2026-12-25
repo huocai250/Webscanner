@@ -34,7 +34,7 @@ class HeaderChecker(BaseScanner):
     def run(self):
         log("INFO", "检测 HTTP 安全头...")
         r = self.baseline()
-        if not r:
+        if r is None:
             log("WARN", "无法获取响应头")
             return
         self._check_missing(r)

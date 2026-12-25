@@ -84,7 +84,7 @@ class DirBuster(BaseScanner):
     def _check(self, path):
         url = self.url(path)
         r = self.get(url, allow_redirects=False)
-        if not r:
+        if r is None:
             return None
 
         code = r.status_code

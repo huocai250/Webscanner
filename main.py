@@ -19,19 +19,60 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import colors
 from core.version import __tool_version__
 from core.colors import banner, log, raw, Colors
-from core.config import ScanConfig
+from core.config import (ConfigError, ScanConfig, validate_config,
+                         validate_concurrency, validate_numeric,
+                         validate_skip_names)
 from core.engine import run_scan, total_checks, DISPLAY
 from core.configfile import load_config_file
 from core.batch import run_batch, load_targets
 from core.rawrequest import load_raw_request
 from utils.http import parse_cookies
 from utils.report import (print_terminal, save_json, save_html,
-                          save_markdown, save_csv, save_sarif)
+                          save_markdown, save_csv, save_sarif, save_pdf)
 
 
 def _split(text: str) -> list[str]:
     """把 "a,b c" 拆成 ["a","b","c"]（兼容中文逗号）。"""
     return [p for p in re.split(r"[,，\s]+", text.strip()) if p]
+
+
+def _num_type(field, typ):
+    """argparse 数值类型：转换 + 范围校验，越界直接报错退出（码 2）。
+
+    此前 --timeout -5 / --delay -1 / --rate -10 / --max-urls -3
+    都照单全收进配置，扫描行为怪异还不自知。
+    """
+    def parse(raw):
+        try:
+            val = typ(raw)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(
+                f"参数 {field} 需要数字，实际为 {raw!r}") from None
+        try:
+            validate_numeric(field, val)
+        except ConfigError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+        return val
+    return parse
+
+
+def _concurrency_type(raw):
+    try:
+        return validate_concurrency(int(raw))
+    except (TypeError, ValueError) as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _port_type(raw):
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"端口需要整数，实际为 {raw!r}") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"端口超出合法范围 [1, 65535]，实际为 {raw!r}")
+    return port
 
 
 def parse_args():
@@ -45,10 +86,10 @@ def parse_args():
                    help="显示版本号并退出")
 
     net = p.add_argument_group("网络")
-    net.add_argument("-t", "--threads", type=int,
+    net.add_argument("-t", "--threads", type=_num_type("threads", int),
                     help="并发线程数（默认 10，上限 256）")
-    net.add_argument("--timeout", type=float, help="请求超时秒数（默认 10）")
-    net.add_argument("--retries", type=int, help="失败重试次数（默认 2）")
+    net.add_argument("--timeout", type=_num_type("timeout", float), help="请求超时秒数（默认 10）")
+    net.add_argument("--retries", type=_num_type("retries", int), help="失败重试次数（默认 2）")
     net.add_argument("--cookie", help="Cookie 字符串: key=val;key2=val2")
     net.add_argument("--header", action="append", default=[], metavar="K:V",
                      help="自定义请求头，可多次")
@@ -57,20 +98,20 @@ def parse_args():
     net.add_argument("--verify-ssl", action="store_true", help="校验 TLS 证书")
 
     rate = p.add_argument_group("频率控制（负责任扫描）")
-    rate.add_argument("--delay", type=float, help="每请求延迟秒数")
-    rate.add_argument("--jitter", type=float, help="附加随机抖动秒数")
-    rate.add_argument("--rate", type=float, help="全局最大请求数/秒（0=不限）")
+    rate.add_argument("--delay", type=_num_type("delay", float), help="每请求延迟秒数")
+    rate.add_argument("--jitter", type=_num_type("jitter", float), help="附加随机抖动秒数")
+    rate.add_argument("--rate", type=_num_type("rate", float), help="全局最大请求数/秒（0=不限）")
 
     crawl = p.add_argument_group("爬虫")
     crawl.add_argument("--no-crawl", action="store_true", help="禁用爬虫")
-    crawl.add_argument("--max-urls", type=int, help="最多爬取页面数（默认 100）")
-    crawl.add_argument("--max-depth", type=int, help="爬取深度（默认 2）")
-    crawl.add_argument("--max-requests", type=int, metavar="N",
+    crawl.add_argument("--max-urls", type=_num_type("max_urls", int), help="最多爬取页面数（默认 100）")
+    crawl.add_argument("--max-depth", type=_num_type("max_depth", int), help="爬取深度（默认 2）")
+    crawl.add_argument("--max-requests", type=_num_type("max_requests", int), metavar="N",
                        help="请求总预算上限（0=不限制），控制扫描开销")
 
     scope = p.add_argument_group("作用域与模式")
     scope.add_argument("--scope", action="append", default=[], metavar="HOST",
-                       help="允许扫描的主机(后缀)，可多次；默认锁定目标主机")
+                       help="允许扫描的主机(后缀)，可多次，可写 host:port 钉死端口；默认锁定目标主机与端口")
     scope.add_argument("--passive", action="store_true", help="被动模式（非侵入式）")
     scope.add_argument("--canary", help="带外探测 canary 域名（Log4Shell/SSRF）")
     scope.add_argument("--wordlist", help="自定义目录字典")
@@ -93,12 +134,21 @@ def parse_args():
                      help="只执行 PoC 扫描，跳过其它模块")
     poc.add_argument("--list-pocs", action="store_true",
                      help="列出 PoC 模板库清单后退出")
+    poc.add_argument("--update-pocs", action="store_true",
+                     help="增量更新 PoC 模板库（拉取 nuclei-templates 同步到 "
+                          "pocs/nuclei/ 并重建索引后退出，需联网；"
+                          "本地源/预演见 tools/update_pocs.py）")
 
     out = p.add_argument_group("输出")
     out.add_argument("-o", "--output", help="JSON 报告")
     out.add_argument("--html", help="HTML 报告")
     out.add_argument("--md", help="Markdown 报告")
     out.add_argument("--csv", help="CSV 报告")
+    out.add_argument("--pdf", help="PDF 报告（零依赖，中文可直接打开）")
+    out.add_argument("--report-title", metavar="TITLE",
+                     help="报告模板：自定义标题（HTML/PDF）")
+    out.add_argument("--report-org", metavar="ORG",
+                     help="报告模板：机构名（HTML/PDF 封面/页眉）")
     out.add_argument("--log", help="日志文件")
     out.add_argument("--auto-report", action="store_true", help="未指定输出时自动存 HTML")
     out.add_argument("-q", "--quiet", action="store_true", help="静默（仅漏洞/警告）")
@@ -114,17 +164,17 @@ def parse_args():
                           "JWT 爆破/命令执行/上传验证）")
     ctl.add_argument("--webroot", action="append", metavar="DIR",
                      help="可写 Web 根目录（可重复；Redis/MySQL 写 shell 用）")
-    ctl.add_argument("--parallel-workers", type=int, metavar="N",
+    ctl.add_argument("--parallel-workers", type=_num_type("parallel_workers", int), metavar="N",
                      help="--parallel 时同时运行的模块数（默认 6）")
-    ctl.add_argument("--max-combos", type=int, metavar="N",
+    ctl.add_argument("--max-combos", type=_num_type("max_combos", int), metavar="N",
                      help="单模板 payload 组合上限，0 表示不限制（默认 500）")
-    ctl.add_argument("--max-endpoints", type=int, metavar="N",
+    ctl.add_argument("--max-endpoints", type=_num_type("max_endpoints", int), metavar="N",
                      help="API 规范/上传候选端点上限（默认 120）")
     ctl.add_argument("--exploit-cmd", metavar="CMD",
                      help="命令注入确认后执行的验证命令（默认 id）")
     ctl.add_argument("--jwt-wordlist", metavar="FILE",
                      help="JWT HS256 爆破字典（默认内置常用密钥表）")
-    ctl.add_argument("--dump-limit", type=int, metavar="N",
+    ctl.add_argument("--dump-limit", type=_num_type("dump_limit", int), metavar="N",
                      help="SQLi 取数行数上限（默认 20）")
     ctl.add_argument("--upload-probe-only", action="store_true",
                      help="上传模块只识别表单能力，不写入任何文件")
@@ -138,7 +188,7 @@ def parse_args():
                      help="ysoserial/phpggc 链名，如 CommonsCollections6 / ThinkPHP/RCE1")
     ctl.add_argument("--gen-host", metavar="HOST",
                      help="gopher 载荷的目标主机（默认 127.0.0.1）")
-    ctl.add_argument("--gen-port", type=int, default=6379,
+    ctl.add_argument("--gen-port", type=_port_type, default=6379,
                      help="gopher 载荷的目标端口（默认 6379）")
 
     svc = p.add_argument_group("服务级利用（v13）")
@@ -187,8 +237,12 @@ def parse_args():
                      help="与历史扫描对比：新增与已修复")
     v14.add_argument("--sarif", metavar="FILE",
                      help="SARIF 2.1.0 报告（GitHub Code Scanning 可直接吃）")
+    v14.add_argument("--redact", dest="redact", action="store_true",
+                     default=None,
+                     help="报告脱敏证据（Authorization/Cookie/密码/令牌；"
+                          "默认不脱敏）")
     v14.add_argument("--no-redact", dest="redact", action="store_false",
-                     help="报告不脱敏证据（默认脱敏）")
+                     help="报告不脱敏证据（默认行为，兼容旧命令）")
     v14.add_argument("--render", action="store_true",
                      help="Playwright 渲染爬虫（需 pip install playwright）")
     v14.add_argument("--new-module", metavar="NAME",
@@ -219,7 +273,7 @@ def parse_args():
     misc.add_argument("--no-chains", dest="chains", action="store_false",
                       help="关闭攻击链组装与 pivot")
     misc.add_argument("-f", "--targets", metavar="FILE", help="批量扫描目标文件（每行一个）")
-    misc.add_argument("--concurrency", type=int, default=3, help="批量扫描并发目标数（默认 3）")
+    misc.add_argument("--concurrency", type=_concurrency_type, default=3, help="批量扫描并发目标数（默认 3）")
     misc.add_argument("--web", action="store_true", help="启动 Web UI（Flask）")
     misc.add_argument("--stats", action="store_true",
                       help="输出自检信息（模块数 / 规则数 / 分类数）后退出")
@@ -237,20 +291,25 @@ def build_config(args, target: str) -> ScanConfig:
         try:
             req = load_raw_request(args.input_request, getattr(args, "scheme", "http"))
         except (OSError, ValueError) as e:
-            log("WARN", f"原始请求导入失败: {e}")
+            # 显式给了 -r 却导入失败：继续扫只会扫错目标，必须停
+            log("ERROR", f"原始请求导入失败，已停止扫描: {e}")
+            raise SystemExit(2) from None
         else:
             cfg.target = req["target"]
             cfg.headers.update(req["headers"])
             cfg.cookies.update(req["cookies"])
             log("INFO", f"已导入原始请求: {req['method']} {cfg.target}")
 
-    # 2) 配置文件覆盖
+    # 2) 配置文件覆盖：显式指定了 --config 却加载失败时必须报错停扫。
+    # 此前只打 WARN 就用默认值继续——proxy/scope/passive 等关键项
+    # 静默失效，等于在用户不知情时裸连/越界扫描。
     if args.config:
         try:
             for k, v in load_config_file(args.config).items():
                 setattr(cfg, k, v)
         except Exception as e:
-            log("WARN", f"配置文件加载失败: {e}")
+            log("ERROR", f"配置文件加载失败，已停止扫描: {e}")
+            raise SystemExit(2) from None
 
     # 3) 命令行覆盖（仅当显式给出）
     def ov(attr, val):
@@ -267,6 +326,8 @@ def build_config(args, target: str) -> ScanConfig:
     ov("poc_tags", args.poc_tags); ov("poc_severity", args.poc_severity)
     ov("json_out", args.output); ov("html_out", args.html); ov("md_out", args.md)
     ov("csv_out", args.csv); ov("log_out", args.log)
+    ov("pdf_out", args.pdf); ov("report_title", args.report_title)
+    ov("report_org", args.report_org)
     ov("exploit_cmd", args.exploit_cmd); ov("jwt_wordlist", args.jwt_wordlist)
     ov("parallel_workers", args.parallel_workers); ov("max_combos", args.max_combos)
     ov("max_endpoints", args.max_endpoints)
@@ -287,12 +348,8 @@ def build_config(args, target: str) -> ScanConfig:
     if getattr(args, "capture_http", True) is False:
         cfg.capture_http = False
     if args.render:      cfg.render = True
-    if args.redact is False: cfg.redact = False
+    if getattr(args, "redact", None) is not None: cfg.redact = bool(args.redact)
     if args.worker:      cfg.worker = True
-    if getattr(args, "login_url", None):
-        from core.login import apply_login
-        apply_login(cfg)
-
     # v13 服务级利用 / 会话导出
     ov("redis_target", list(args.redis) if args.redis else None)
     ov("redis_webroot", args.redis_webroot); ov("redis_ssh_key", args.redis_ssh_key)
@@ -327,8 +384,10 @@ def build_config(args, target: str) -> ScanConfig:
                 hdrs[k.strip()] = v.strip()
         cfg.headers = hdrs
 
-    # skip 集合
-    skip = set(cfg.skip) | {s.strip().lower() for s in args.skip}
+    # skip 集合（支持 --skip a,b 与多次 --skip a --skip b）
+    skip = {str(x).strip().lower() for x in cfg.skip}
+    for item in args.skip:
+        skip |= {x.lower() for x in _split(item)}
     if args.fast:
         # 快速模式：跳过耗时/重型的模块（含 v13 的服务级利用）
         skip |= {"ports", "dirbust", "lfi", "subdomain", "log4shell",
@@ -336,6 +395,26 @@ def build_config(args, target: str) -> ScanConfig:
                  "nacos", "solr", "es", "docker", "k8s", "ssh", "smb",
                  "reuse", "mysql", "poc"}
     cfg.skip = skip
+
+    # 参数校验（配置文件值在此兜底；CLI 值已在 argparse 层校验）：
+    # 越界/--skip 写错名直接报错停扫，不带着错误参数发请求。
+    try:
+        validate_config(cfg)
+        from core import registry
+        known = {getattr(c, "name", c.__name__)
+                 for c in registry.all_scanners()}
+        if cfg.plugins_dir:
+            from core.plugins import load_plugins
+            known |= {getattr(c, "name", c.__name__)
+                      for c in load_plugins(cfg.plugins_dir)}
+        validate_skip_names(cfg.skip, known)
+    except ConfigError as e:
+        log("ERROR", f"参数校验失败，已停止扫描: {e}")
+        raise SystemExit(2) from None
+
+    if getattr(args, "login_url", None):
+        from core.login import apply_login
+        apply_login(cfg)
     return cfg
 
 
@@ -355,25 +434,43 @@ def authorize(target: str, assume_yes: bool) -> bool:
     return ans in ("y", "yes")
 
 
-def _redact_findings(result, enabled=True):
-    """报告落盘前把证据里的密码/令牌/PII 抹掉（--no-redact 关闭）。
+def _redact_findings(result, enabled=False):
+    """报告落盘前把凭据/PII 抹掉（仅 --redact 时）。
 
-    只改 evidence，不动 detail/url；返回快照供调用方还原，
-    避免影响后续的 diff / 数据库写入。
+    detail/evidence/url/http 报文/攻击链证据全覆盖——此前只抹
+    evidence，detail 里写的 "password=..."、url 查询串里的 token
+    照样进报告。返回快照供调用方还原，避免影响 diff/入库。
     """
     if not enabled:
         return []
     from utils.report import _redact_text
     saved = []
     for f in result.findings:
-        saved.append((f, f.evidence))
-        f.evidence = _redact_text(str(f.evidence or ""))
+        snap = {k: getattr(f, k, "") for k in
+                ("detail", "evidence", "url",
+                 "http_request", "http_response")}
+        saved.append((f, snap))
+        for key, value in snap.items():
+            setattr(f, key, _redact_text(str(value or "")))
+    for chain in getattr(result, "chains", []) or []:
+        if isinstance(chain, dict):
+            saved.append((chain, dict(chain)))
+            for key in ("detail", "evidence", "name"):
+                if chain.get(key):
+                    chain[key] = _redact_text(str(chain[key]))
     return saved
 
 
 def _restore_findings(saved):
-    for f, evidence in saved:
-        f.evidence = evidence
+    for obj, snap in saved:
+        if isinstance(obj, dict):
+            obj.clear()
+            obj.update(snap)
+        elif isinstance(snap, dict):
+            for key, value in snap.items():
+                setattr(obj, key, value)
+        else:                       # 旧快照格式兼容
+            obj.evidence = snap
 
 
 def save_reports(cfg: ScanConfig, result, suffix: str = ""):
@@ -382,24 +479,30 @@ def save_reports(cfg: ScanConfig, result, suffix: str = ""):
             return base
         stem, ext = os.path.splitext(base)
         return f"{stem}_{suffix}{ext}"
-    saved = _redact_findings(result, getattr(cfg, "redact", True))
+    saved = _redact_findings(result, getattr(cfg, "redact", False))
+    tpl = {"title": getattr(cfg, "report_title", None) or "",
+           "org": getattr(cfg, "report_org", None) or ""}
     try:
         if cfg.json_out: save_json(result, path(cfg.json_out))
-        if cfg.html_out: save_html(result, path(cfg.html_out))
+        if cfg.html_out: save_html(result, path(cfg.html_out), template=tpl)
         if cfg.md_out:   save_markdown(result, path(cfg.md_out))
         if cfg.csv_out:  save_csv(result, path(cfg.csv_out))
         if getattr(cfg, "sarif_out", None):
             save_sarif(result, path(cfg.sarif_out),
-                       redact=getattr(cfg, "redact", True))
+                       redact=getattr(cfg, "redact", False))
+        if getattr(cfg, "pdf_out", None):
+            save_pdf(result, path(cfg.pdf_out), template=tpl)
         if cfg.auto_report and not any([cfg.json_out, cfg.html_out, cfg.md_out,
-                                        cfg.csv_out, getattr(cfg, "sarif_out", None)]):
+                                        cfg.csv_out, getattr(cfg, "sarif_out", None),
+                                        getattr(cfg, "pdf_out", None)]):
             auto = f"report_{suffix or datetime.now().strftime('%Y%m%d_%H%M%S')}.html"
-            save_html(result, auto)
+            save_html(result, auto, template=tpl)
     finally:
         _restore_findings(saved)
     store = getattr(result, "store", None)
     if cfg.session_out and store is not None:
-        store.save(path(cfg.session_out) or cfg.session_out)
+        store.save(path(cfg.session_out) or cfg.session_out,
+                   redact=getattr(cfg, "redact", False))
         log("INFO", f"战利品已导出: {cfg.session_out}（{store.summary_line()}）")
 
 
@@ -515,6 +618,9 @@ def run_targets_file(args):
         res = results.get(tgt)
         if not res:
             continue
+        if getattr(res, "error", None):
+            raw(f"  {tgt}  →  {Colors.RED}扫描失败: {res.error}{Colors.RESET}")
+            continue
         s = res.summary()
         raw(f"  {tgt}  →  风险 {res.risk_score()}/100 [{res.risk_grade()}]  "
             f"(C:{s['CRITICAL']} H:{s['HIGH']} M:{s['MEDIUM']} L:{s['LOW']})")
@@ -589,6 +695,16 @@ def main():
                 sys.exit(1)
             raise
         return
+
+    if getattr(args, "update_pocs", False):
+        import importlib.util
+        _spec = importlib.util.spec_from_file_location(
+            "wvs_update_pocs",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "tools", "update_pocs.py"))
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        sys.exit(_mod.main([]))
 
     if args.list_pocs:
         from modules.poc import list_pocs

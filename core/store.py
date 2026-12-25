@@ -85,7 +85,21 @@ class SessionStore:
                     "files": list(self.files), "shells": list(self.shells),
                     "endpoints": list(self.endpoints), "counts": self.count()}
 
-    def save(self, path):
+    def save(self, path, redact: bool = False):
+        """导出战利品 JSON；redact=True（--redact）时抹凭据/令牌/片段。
+
+        默认原样导出——--session-out 本就是用户要的凭据清单；
+        但同时给了 --redact 就不能再把明文写出去。
+        """
+        data = self.to_dict()
+        if redact:
+            from core.evidence import redact as _redact
+            for cred in data["creds"]:
+                cred["secret"] = "***"
+            for token in data["tokens"]:
+                token["value"] = "***"
+            for item in data["files"]:
+                item["snippet"] = _redact(str(item.get("snippet") or ""))
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=2)
         return path

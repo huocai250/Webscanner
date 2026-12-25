@@ -20,7 +20,7 @@ class FrontendScanner(BaseScanner):
     def run(self):
         log("INFO", "前端安全检测（SRI/混合内容/CSP 质量）...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             return
         html = r.text or ""
         is_https = urlparse(r.url).scheme == "https"

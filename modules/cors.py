@@ -27,10 +27,15 @@ class CORSScanner(BaseScanner):
 
     def run(self):
         log("INFO", "CORS 配置检测...")
+        if getattr(self.config, "passive", False):
+            # evil Origin 是主动探针；被动只看基线响应自带的
+            # ACAO（通配符/null 无需探针即可确认）
+            self._passive_baseline()
+            return
         best = None
         for origin in TEST_ORIGINS:
             r = self.get(self.target, headers={"Origin": origin})
-            if not r:
+            if r is None:
                 continue
             acao = (r.headers.get("Access-Control-Allow-Origin") or "").strip()
             acac = (r.headers.get("Access-Control-Allow-Credentials") or "").strip()
@@ -47,6 +52,24 @@ class CORSScanner(BaseScanner):
             self.add("CORS", best["severity"], best["detail"],
                      evidence=best["evidence"], url=self.target,
                      confidence=best["confidence"])
+
+    def _passive_baseline(self):
+        r = self.baseline(self.target)
+        if r is None:
+            return
+        acao = (r.headers.get("Access-Control-Allow-Origin") or "").strip()
+        acac = (r.headers.get("Access-Control-Allow-Credentials")
+                or "").strip()
+        if acao == "*" and acac.lower() != "true":
+            self.add("CORS", "LOW",
+                     "CORS 使用通配符 (*)，任意域可跨域读取（无凭据）",
+                     evidence=f"基线 ACAO: * | ACAC: {acac}",
+                     url=self.target, confidence="确认")
+        elif acao.lower() == "null":
+            self.add("CORS", "MEDIUM",
+                     "CORS 允许 null Origin，可被沙箱 iframe / data: 文档利用",
+                     evidence=f"基线 ACAO: null | ACAC: {acac}",
+                     url=self.target, confidence="确认")
 
     def _judge(self, origin, acao, acac):
         """返回一次观测的判定结果；无问题返回 None。"""

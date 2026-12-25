@@ -40,11 +40,12 @@ ICONS = {
     "VULN": f"{Colors.RED}[!]{Colors.RESET}",
     "OK":   f"{Colors.GREEN}[+]{Colors.RESET}",
     "WARN": f"{Colors.YELLOW}[-]{Colors.RESET}",
+    "ERROR": f"{Colors.RED}[x]{Colors.RESET}",
     "SKIP": f"{Colors.DIM}[~]{Colors.RESET}",
 }
 
 # 日志级别过滤（数值越大越详细）
-_LEVELS = {"VULN": 0, "WARN": 1, "OK": 2, "INFO": 3, "SKIP": 3}
+_LEVELS = {"ERROR": 0, "VULN": 0, "WARN": 1, "OK": 2, "INFO": 3, "SKIP": 3}
 
 _print_lock = threading.Lock()
 _log_file = None          # 文件句柄
@@ -157,6 +158,7 @@ def _rebuild_icons():
         "VULN": f"{Colors.RED}[!]{Colors.RESET}",
         "OK":   f"{Colors.GREEN}[+]{Colors.RESET}",
         "WARN": f"{Colors.YELLOW}[-]{Colors.RESET}",
+    "ERROR": f"{Colors.RED}[x]{Colors.RESET}",
         "SKIP": f"{Colors.DIM}[~]{Colors.RESET}",
     })
 
@@ -169,7 +171,7 @@ def close():
 
 
 def log(level: str, msg: str):
-    if _quiet and level not in ("VULN", "WARN"):
+    if _quiet and level not in ("ERROR", "VULN", "WARN"):
         return
     if _LEVELS.get(level, 3) > _verbosity:
         return

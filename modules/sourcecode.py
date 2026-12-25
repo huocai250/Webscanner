@@ -25,7 +25,7 @@ class SourceDisclosureScanner(BaseScanner):
         log("INFO", "源码泄露检测...")
         # 1) 首页是否直接暴露 PHP 源码（解释器未执行）
         r = self.baseline(self.target)
-        if r and "<?php" in (r.text or "")[:2000]:
+        if r is not None and "<?php" in (r.text or "")[:2000]:
             self.add("敏感信息泄露", "HIGH",
                      "页面直接输出 PHP 源码（解释器未执行），源码泄露",
                      url=self.target, confidence="疑似")
@@ -35,8 +35,8 @@ class SourceDisclosureScanner(BaseScanner):
 
     def _check(self, entry):
         path, signs, lang = entry
-        r = self.get(self.url("/" + path))
-        if r and r.status_code == 200 and any(s in (r.text or "") for s in signs):
+        r = self.probe_get(self.url("/" + path))  # 猜路径，被动不发
+        if r is not None and r.status_code == 200 and any(s in (r.text or "") for s in signs):
             log("VULN", f"[源码泄露] {lang}: /{path}")
             self.add("敏感信息泄露", "MEDIUM",
                      f"{lang} 源码文件可直接下载: /{path}",
@@ -70,8 +70,8 @@ class DebugEndpointScanner(BaseScanner):
 
     def _check(self, entry):
         path, signs, sev = entry
-        r = self.get(self.url(path))
-        if not r or r.status_code not in (200, 405):
+        r = self.probe_get(self.url(path))  # 猜路径，被动不发
+        if r is None or r.status_code not in (200, 405):
             return None
         body = r.text or ""
         if signs and not any(s in body for s in signs):

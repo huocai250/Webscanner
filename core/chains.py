@@ -154,6 +154,8 @@ def _sev_rank(sev):
 
 def run_pivots(ctx, result):
     """根据已有发现自动补跑后续模块（当前：端口扫描 → Redis 二次验证）。"""
+    if getattr(ctx.config, "passive", False):
+        return                      # 被动模式不做任何二次主动验证
     if not ctx.config.exploit:
         return
     ports = [f for f in result.findings if f.category == "端口扫描"

@@ -8,12 +8,20 @@ Author: 火柴 | GitHub: huocai250
 两者解析成 (headers, cookies) 后各自使用一个独立 Session（不共用 cookiejar，
 避免 A 的 Set-Cookie 串到 B 身上），每次请求再显式带上本人的 headers/cookies。
 
-判定：
-  * A 能访问（200 且正文够长），B 也 200 且正文相似度 > 0.95
-      -> MEDIUM「疑似水平越权」（同一资源两个账号都能看到）
+判定（A/B 双账号 + 匿名三方对照）：
+  * 匿名也能 200 拿到同一份敏感数据（邮箱/余额等）
+      -> HIGH「未授权/越权访问」（/api/users 类接口）
+  * 匿名也能 200 看到同样正文且无敏感数据 -> 公开页面，不报
+      （此前只比 A/B，首页/文章/搜索页全被报成「疑似水平越权」）
+  * 匿名被拒（401/403 或正文不同），A/B 均 200 且相似度 > 0.95：
+      共享敏感值 -> HIGH「越权读取」；
+      受保护路径（/admin、/order 等）-> MEDIUM「疑似水平越权」；
+      其余共享的登录后页面（通用首页等）不报
   * A 200 / B 401|403 -> 正常，不报
-  * A 401|403 / B 200 -> HIGH「权限倒置」
-  * B 的响应里出现 A 响应中的敏感值（订单号/邮箱/手机号/身份证/余额）-> HIGH
+  * A 401|403 / B 200 且非公开页 -> HIGH「权限倒置」
+
+目标集：种子 URL + 注入点（带原始参数）+ 爬虫已发现 URL
+（含 JSON 接口）+ API 规范端点，受保护路径优先。
 
 相似度用 difflib.SequenceMatcher.quick_ratio()；两个 Session 都走
 BaseScanner.request，受作用域、限速与请求预算约束。
@@ -21,9 +29,10 @@ BaseScanner.request，受作用域、限速与请求预算约束。
 import difflib
 import re
 import threading
+from urllib.parse import urlencode, urlparse
 from core.categories import Category
 from core.colors import log
-from core.scanner import BaseScanner, build_session
+from core.scanner import BaseScanner, build_anon_session
 
 # 受保护路径特征：命中越多的目标优先测试（registry.PAYLOAD_TABLE 会统计本常量）
 PROTECTED_HINTS = [
@@ -122,12 +131,6 @@ def _mask(value):
     return value if len(value) <= 6 else value[:3] + "***" + value[-2:]
 
 
-def _drop_auth_headers(sess):
-    for name in list(sess.headers.keys()):
-        if name.lower() in ("authorization", "cookie", "proxy-authorization"):
-            sess.headers.pop(name, None)
-
-
 def _request_with_session(scanner, sess, method, url, **kwargs):
     """临时把当前线程会话换成 sess，再走 scanner.request（保留限速/预算/作用域）。"""
     ctx = scanner.ctx
@@ -187,48 +190,105 @@ class AuthzScanner(BaseScanner):
 
     # ---- 目标集合 ----------------------------------------------------
     def _targets(self):
-        """self.target + 已发现注入点的 URL，受保护路径优先，最多 40 个。"""
+        """种子 + 注入点（带参）+ 已发现 URL，受保护路径优先。
+
+        此前只取注入点的裸 URL：/api/users?id=1 这类 JSON 接口
+        因爬虫按 Content-Type 跳过登记根本进不来，带 id 的资源
+        URL 也被剥掉参数（IDOR 目标恰恰是那个 id）。现在爬虫
+        登记全部已发现 URL（含非 HTML），apispec 登记规范端点，
+        这里一并纳入；注入点恢复原始查询串。
+        """
         urls, seen = [], set()
 
         def push(u):
             if not u or not isinstance(u, str):
                 return
             u = u.split("#")[0]
-            if u in seen:
+            # 尾斜杠变体视为同一目标（种子与种子/ 此前各报一条）
+            key = u[:-1] if u.endswith("/") and \
+                len(urlparse(u).path) > 1 else u.rstrip("/")
+            if key in seen:
                 return
-            seen.add(u)
+            seen.add(key)
             urls.append(u)
 
         push(self.target)
         for ip in self.ctx.injection_points:
-            push(ip.get("url"))
+            url = ip.get("url")
+            params = ip.get("params") or {}
+            if url and params and ip.get("method", "GET") == "GET" \
+                    and "?" not in url:
+                url = url + "?" + urlencode(params)
+            push(url)
+        for url in getattr(self.ctx, "discovered_urls", []):
+            push(url)
+
+        # 同一路径已有带参版本时丢掉裸 URL，避免同一接口
+        # （/api/users 与 /api/users?id=1）重复报同一条未授权
+        with_query = {u.split("?")[0].rstrip("/") for u in urls if "?" in u}
+        urls = [u for u in urls
+                if "?" in u or u.rstrip("/") not in with_query
+                or urlparse(u).path in ("", "/")]
 
         def rank(u):
             low = u.lower()
             for i, hint in enumerate(PROTECTED_HINTS):
                 if hint in low:
                     return i
-            return len(PROTECTED_HINTS)
+            if "/api" in low:
+                return len(PROTECTED_HINTS)
+            return len(PROTECTED_HINTS) + 1
 
         urls.sort(key=rank)            # 稳定排序：同优先级保持发现顺序
         cap = int(getattr(self.config, "max_endpoints", self.MAX_TARGETS)
                   or self.MAX_TARGETS)
         return urls[:cap] if cap > 0 else urls
 
-    # ---- 双身份对比 --------------------------------------------------
+    # ---- 三方对比（A / B / 匿名）-------------------------------------
     def _check(self, url):
         ra = self._fetch("a", self._hdr_a, self._ck_a, url)
         rb = self._fetch("b", self._hdr_b, self._ck_b, url)
         if ra is None or rb is None:
             return None
+        # 匿名对照：区分「公开页面」与「未隔离的受保护资源」。
+        # 没有这一方，任何人都能看的首页/文章页也会因 A/B 正文
+        # 相同被报成疑似水平越权（公开页噪音）。
+        ranon = self.get(url, anonymous=True)
 
         sa, sb = ra.status_code, rb.status_code
         body_a = (ra.text or "")[:8000]
         body_b = (rb.text or "")[:8000]
+        body_anon = (ranon.text or "")[:8000] if ranon is not None else ""
+        anon_ok = ranon is not None and ranon.status_code == 200 \
+            and len(body_anon) >= self.MIN_BODY
+        # 匿名看到的与登录态基本同一份正文 => 公开资源
+        public = anon_ok and _similar(body_anon, body_b) > self.SIMILARITY
         tag = f"authz:{url}"
 
-        # 权限倒置：低权限能看，高权限反而被拒
-        if sa in (401, 403) and sb == 200 and body_b.strip():
+        # 未授权访问：匿名直接拿到敏感数据，比水平越权更严重，
+        # 优先报这一条。强敏感值（余额/订单号/身份证）或多项
+        # 敏感值才算——公开联系页脚的单个手机号/邮箱不报。
+        if anon_ok:
+            leaked = _sensitive_values(body_anon)
+            strong = {v for v in leaked
+                      if v.split(":", 1)[0] in ("余额", "订单号", "身份证")}
+            hinted = any(h in url.lower() for h in PROTECTED_HINTS) \
+                or "/api" in url.lower()
+            if leaked and (strong or len(leaked) >= 3
+                           or (hinted and len(leaked) >= 2)) \
+                    and (public or hinted or sb != 200):
+                sample = "; ".join(sorted(_mask(x) for x in leaked)[:3])
+                log("VULN", f"[未授权访问] {url} 匿名敏感值 {len(leaked)} 项")
+                self.add(Category.AUTHZ, "HIGH",
+                         f"未授权/越权访问：匿名访问 {url} 即可获取敏感数据"
+                         f"（{len(leaked)} 项），接口未做鉴权",
+                         evidence=f"anon=200 敏感值: {sample} @ {url}",
+                         url=url, tag=tag)
+                return url
+
+        # 权限倒置：低权限能看，高权限反而被拒（公开页不算）
+        if sa in (401, 403) and sb == 200 and body_b.strip() \
+                and not public:
             log("VULN", f"[权限倒置] {url}")
             self.add(Category.AUTHZ, "HIGH",
                      f"权限倒置：账号 A 访问 {url} 被拒（{sa}），账号 B 却返回 200",
@@ -239,28 +299,39 @@ class AuthzScanner(BaseScanner):
         # A 都访问不了（或只是错误页），不做后续判断
         if sa != 200 or not body_a.strip() or len(body_a) < self.MIN_BODY:
             return None
+        if sb != 200:
+            return None                 # B 被拒：隔离正常
+        if public:
+            return None                 # 公开页面：A/B 相同是正常的
 
         sim = _similar(body_a, body_b)
-        if sb == 200 and sim > self.SIMILARITY:
+        if sim <= self.SIMILARITY:
+            return None
+
+        # B 直接拿到了 A 的敏感数据
+        leaked = _sensitive_values(body_a) & _sensitive_values(body_b)
+        if leaked:
+            sample = "; ".join(sorted(_mask(x) for x in leaked)[:3])
+            log("VULN", f"[越权读取] {url} 共享敏感值 {len(leaked)} 项")
+            self.add(Category.AUTHZ, "HIGH",
+                     f"越权读取：B 身份访问 {url} 返回了 A 身份可见的敏感数据"
+                     f"（{len(leaked)} 项）",
+                     evidence=f"共享敏感值: {sample}", url=url, tag=tag)
+            return url
+
+        # 无敏感数据时只对受保护路径报疑似：登录后人人可见的
+        # 通用页面（首页/产品列表）A/B 相同不构成越权证据。
+        if any(hint in url.lower() for hint in PROTECTED_HINTS):
             log("VULN", f"[疑似水平越权] {url} sim={sim:.2f}")
             self.add(Category.AUTHZ, "MEDIUM",
-                     f"疑似水平越权：同一 URL 用两个账号访问均返回 200 且正文相似度 "
-                     f"{sim:.2f}（阈值 {self.SIMILARITY}），资源未按用户隔离",
+                     f"疑似水平越权：受保护资源 {url} 匿名不可见，但两个账号"
+                     f"访问均返回 200 且正文相似度 {sim:.2f}"
+                     f"（阈值 {self.SIMILARITY}），资源未按用户隔离",
                      evidence=(f"A=200(len={len(body_a)}) B=200(len={len(body_b)}) "
+                               f"anon={ranon.status_code if ranon is not None else '无响应'} "
                                f"sim={sim:.3f} @ {url}"),
                      url=url, confidence="疑似", tag=tag)
-
-        # B 直接拿到了 A 的敏感数据（订单号/邮箱/手机号/身份证/余额）
-        if sb == 200:
-            leaked = _sensitive_values(body_a) & _sensitive_values(body_b)
-            if leaked:
-                sample = "; ".join(sorted(_mask(x) for x in leaked)[:3])
-                log("VULN", f"[越权读取] {url} 共享敏感值 {len(leaked)} 项")
-                self.add(Category.AUTHZ, "HIGH",
-                         f"越权读取：B 身份访问 {url} 返回了 A 身份可见的敏感数据"
-                         f"（{len(leaked)} 项）",
-                         evidence=f"共享敏感值: {sample}", url=url, tag=tag)
-                return url
+            return url
         return None
 
     # ---- 网络层 ------------------------------------------------------
@@ -280,12 +351,8 @@ class AuthzScanner(BaseScanner):
         if sess is not None:
             return sess
 
-        sess = build_session(self.config)
-        try:
-            sess.cookies.clear()       # 丢掉全局 --cookie，改用本身份凭据
-        except Exception:
-            pass
-        _drop_auth_headers(sess)
+        # 以匿名会话为底（丢掉全局 Cookie/自定义凭据头），再叠本身份凭据
+        sess = build_anon_session(self.config)
         for name, value in (headers or {}).items():
             sess.headers[name] = value
         for name, value in (cookies or {}).items():

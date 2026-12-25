@@ -17,7 +17,7 @@ BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 class TemplateScanner(BaseScanner):
     name = "templates"
-    passive = True   # 模板均为「请求+匹配」式非侵入检测
+    passive = False  # 模板库批量发包（含 POST 猜路径），非被动
 
     def run(self):
         dirs = [BUILTIN_DIR]

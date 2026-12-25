@@ -29,7 +29,15 @@ def total_checks(cfg=None) -> int:
 
 def build_plan(cfg: ScanConfig):
     """返回本次扫描应运行的模块类列表（含插件，应用 skip/passive）。"""
+    from core.config import validate_config, validate_skip_names
+    validate_config(cfg)
     names = {getattr(c, "name", c.__name__) for c in PLAN}
+    # --skip 写错名在此报错（含插件名），不再静默失效照样跑
+    known = set(names)
+    if cfg.plugins_dir:
+        known |= {getattr(c, "name", c.__name__)
+                  for c in load_plugins(cfg.plugins_dir)}
+    validate_skip_names(getattr(cfg, "skip", set()), known)
     if getattr(cfg, "poc_only", False):
         poc = registry.get("poc")
         plan = [poc] if poc else []
@@ -49,9 +57,9 @@ def build_plan(cfg: ScanConfig):
             continue
         if name in low_value and not getattr(cfg, "poc_only", False):
             continue
-        # --poc-only 为显式意图，优先级高于 --passive 的模块过滤
-        if cfg.passive and not getattr(cls, "passive", False) \
-                and not getattr(cfg, "poc_only", False):
+        # 真被动：--passive 优先于 --poc-only，PoC 模板批量发包
+        # 不得借 poc-only 绕过被动过滤
+        if cfg.passive and not getattr(cls, "passive", False):
             continue
         selected.append(cls)
     if low_value:
@@ -157,5 +165,6 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
     if ctx.store:
         log("INFO", f"战利品汇总: {ctx.store.summary_line()}")
 
+    ctx.close()                     # 释放共享连接池
     result.finish()
     return result

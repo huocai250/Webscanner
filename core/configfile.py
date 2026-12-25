@@ -8,12 +8,13 @@ Author: 火柴 | GitHub: huocai250
 v12.1 修复：
   - 支持 scanner.cfg.example 里已经写了、但代码不认的 poc_* / templates / scope 等键
   - 类型不合法时给出明确报错（而不是 setattr 一个字符串进 int 字段）
-  - 未知键给出告警，避免「写了但静默失效」
+  - 未知键/未知段直接报错停扫，避免「写了但静默失效」
+  - interpolation=None：proxy 口令含 % 不再触发插值异常
   - 列表类字段统一按逗号/空白切分
 """
 import configparser
+import math
 
-from core.colors import log
 
 # 配置键 -> (类型, ScanConfig 字段名)
 _MAP = {
@@ -59,9 +60,18 @@ _MAP = {
     "auto_report": (bool, "auto_report"),
     # 模块开关
     "skip": ("set", "skip"),
+    # v14（scanner.cfg.example 已列出，此前不认会被当未知键忽略）
+    "db_path": (str, "db_path"),
+    "sarif_out": (str, "sarif_out"),
+    "redact": (bool, "redact"),
+    "oob_server": (str, "oob_server"),
+    "oob_listen": (str, "oob_listen"),
+    "render": (bool, "render"),
 }
 
-# 数值型字段的合法下限（0 表示不限制/不启用）
+# 数值型字段的合法范围（与 core.config._NUMERIC_RULES 对齐；
+# 0 表示不限制/不启用）。此前只有下限：threads=99999、delay=9999
+# 也照单全收；timeout=nan 时比较恒 False，连下限都绕得过。
 _MIN_VALUES = {
     "threads": 1,
     "retries": 0,
@@ -72,6 +82,17 @@ _MIN_VALUES = {
     "delay": 0.0,
     "jitter": 0.0,
     "rate": 0.0,
+}
+_MAX_VALUES = {
+    "threads": 256,
+    "retries": 10,
+    "timeout": 600.0,
+    "max_urls": 1000000,
+    "max_depth": 20,
+    "max_requests": 10000000,
+    "delay": 60.0,
+    "jitter": 60.0,
+    "rate": 10000.0,
 }
 
 _TRUE = {"1", "true", "yes", "on", "y", "t"}
@@ -103,9 +124,14 @@ def _to_number(key: str, raw: str, typ):
     except (TypeError, ValueError):
         name = "整数" if typ is int else "数字"
         raise ValueError(f"配置项 {key} 需要{name}，实际为 {raw!r}") from None
+    if isinstance(val, float) and not math.isfinite(val):
+        raise ValueError(f"配置项 {key} 不能是非有限数，实际为 {raw!r}")
     low = _MIN_VALUES.get(key)
     if low is not None and val < low:
         raise ValueError(f"配置项 {key} 不能小于 {low}，实际为 {raw!r}")
+    high = _MAX_VALUES.get(key)
+    if high is not None and val > high:
+        raise ValueError(f"配置项 {key} 不能大于 {high}，实际为 {raw!r}")
     return val
 
 
@@ -114,7 +140,10 @@ def load_config_file(path: str) -> dict:
 
     读取失败抛 FileNotFoundError；格式/取值错误抛 ValueError。
     """
-    parser = configparser.ConfigParser()
+    # interpolation=None：值原样读取。默认插值会让 proxy 口令里的
+    # %（如 http://user:p%40ss@host）触发 InterpolationSyntaxError，
+    # 此前被上层吞掉后静默直连——代理本意是隐藏来源，失效必须报错。
+    parser = configparser.ConfigParser(interpolation=None)
     try:
         read = parser.read(path, encoding="utf-8")
     except (configparser.Error, UnicodeDecodeError) as e:
@@ -122,12 +151,20 @@ def load_config_file(path: str) -> dict:
     if not read:
         raise FileNotFoundError(f"无法读取配置文件: {path}")
 
-    # 支持 [scanner] 段或 DEFAULT 段
+    # 支持 [scanner] 段或 DEFAULT 段；其它段名多半是写错，必须报错，
+    # 不能静默当空配置用默认值扫（proxy/scope 写错段等于裸奔）。
+    extra_sections = [name for name in parser.sections() if name != "scanner"]
+    if extra_sections:
+        raise ValueError(
+            f"配置文件有未识别的段: {', '.join(sorted(extra_sections))}"
+            "（只支持 [scanner] 段）")
     section = parser["scanner"] if parser.has_section("scanner") else parser["DEFAULT"]
 
     unknown = [k for k in section.keys() if k.lower() not in _MAP]
     if unknown:
-        log("WARN", f"配置文件中有未识别的键（已忽略）: {', '.join(sorted(unknown))}")
+        raise ValueError(
+            f"配置文件中有未识别的键: {', '.join(sorted(unknown))}"
+            "（拼写错误会导致该项静默失效，已停止扫描）")
 
     out = {}
     for key, (typ, field) in _MAP.items():

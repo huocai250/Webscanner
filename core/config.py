@@ -3,8 +3,10 @@
 Author: 火柴 | GitHub: huocai250
 v4.0 新增：统一用 dataclass 管理所有选项，替代到处传递的 **kwargs
 """
+import math
+import re
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 from core.version import DEFAULT_CANARY
 
@@ -24,6 +26,83 @@ USER_AGENTS = [
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 "
     "(KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
 ]
+
+
+_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def normalize_url(raw, default_scheme: str = "http") -> str:
+    """把用户给的目标/URL 归一化成带 scheme 的绝对 URL。
+
+    - 裸域名 ``example.com`` / ``example.com:8080/x`` -> ``http://...``
+      （此前 urlparse 把它当 path，host 为空、in_scope 恒 False）；
+    - 大写 scheme ``HTTP://EXAMPLE.COM/X`` -> ``http://example.com/X``
+      （此前 startswith 大小写敏感，会拼成 ``http://HTTP://...``）；
+    - 协议相对 ``//example.com/x`` -> ``http://example.com/x``；
+    - scheme/host 统一小写、host 去尾点，path/query 大小写原样保留。
+    """
+    t = str(raw or "").strip()
+    if not t:
+        return ""
+    if t.startswith("//"):
+        t = f"{default_scheme}:{t}"
+    elif not _SCHEME_RE.match(t):
+        t = f"{default_scheme}://{t}"
+    p = urlparse(t)
+    scheme = (p.scheme or default_scheme).lower()
+    host = (p.hostname or "").lower().rstrip(".")
+    if not host:
+        return urlunparse((scheme, p.netloc, p.path, p.params, p.query,
+                           p.fragment))
+    # 重建 netloc：保留 userinfo 与显式端口，只归一化 host 部分
+    auth, at, hostport = p.netloc.rpartition("@")
+    auth = auth + at if at else ""
+    if hostport.startswith("["):            # IPv6 字面量
+        suffix = hostport[hostport.find("]") + 1:] if "]" in hostport else ""
+        netloc = f"{auth}[{host}]{suffix}"
+    else:
+        _, colon, port = hostport.partition(":")
+        netloc = f"{auth}{host}{colon}{port}"
+    return urlunparse((scheme, netloc, p.path, p.params, p.query, p.fragment))
+
+
+def _explicit_port(parsed):
+    """URL 里显式写的端口（非法端口返回 -1，表示必然不匹配）。"""
+    try:
+        return parsed.port
+    except ValueError:
+        return -1
+
+
+def _effective_port(parsed):
+    """显式端口，或 scheme 默认端口（http=80/https=443）。"""
+    port = _explicit_port(parsed)
+    if port is not None:
+        return port
+    return _DEFAULT_PORTS.get((parsed.scheme or "").lower())
+
+
+def _parse_scope_entry(entry):
+    """解析一条 scope：``example.com`` / ``*.example.com:8080`` /
+    ``https://example.com:8443`` -> (host 后缀, 显式端口或 None)。"""
+    s = str(entry or "").strip()
+    if not s:
+        return "", None
+    if "://" in s or s.startswith("//"):
+        p = urlparse(normalize_url(s))
+        return (p.hostname or "").lower().rstrip("."), _explicit_port(p)
+    s = s.split("/")[0]                       # 去掉误写的路径部分
+    while s.startswith("*.") or s.startswith("."):
+        s = s[2:] if s.startswith("*.") else s[1:]
+    if s.startswith("[") and "]" in s:        # [::1]:8080
+        host, _, rest = s[1:].partition("]")
+        port = rest[1:] if rest.startswith(":") else ""
+        return host.lower(), (int(port) if port.isdigit() else None)
+    host, colon, port = s.rpartition(":")
+    if colon and port.isdigit():
+        return host.lower().rstrip("."), int(port)
+    return s.lower().rstrip("."), None
 
 
 @dataclass
@@ -131,7 +210,10 @@ class ScanConfig:
     resume: str | None = None           # 续跑指定 scan_id
     diff_scan: str | None = None        # 与指定 scan_id 对比（新增/已修复）
     sarif_out: str | None = None        # SARIF 导出路径
-    redact: bool = True                 # 报告中的凭据/个人数据统一脱敏
+    pdf_out: str | None = None          # PDF 报告导出路径（零依赖）
+    report_title: str | None = None     # 报告模板：自定义标题（HTML/PDF）
+    report_org: str | None = None       # 报告模板：机构名（HTML/PDF）
+    redact: bool = False                # 默认不脱敏；--redact 才抹凭据/个人数据
     reuse_ports: str = "22,3306,6379,5432,8080,9200"  # 凭据复用目标端口
     proxy_workers: int = 3              # 分布式 worker 并发
     broker: str | None = None           # 分布式队列，如 redis://127.0.0.1:6379/0
@@ -153,34 +235,156 @@ class ScanConfig:
     max_evidence: int = 400           # 报文缓冲条数
 
     def host(self) -> str:
-        return urlparse(self.target).hostname or ""
+        return urlparse(self.normalized_target()).hostname or ""
 
     def normalized_target(self) -> str:
-        t = self.target
-        if not t.startswith(("http://", "https://")):
-            t = "http://" + t
-        return t
+        return normalize_url(self.target)
 
-    def in_scope(self, url: str) -> bool:
+    def _port_allowed(self, eff_port, extra_ports=None) -> bool:
+        """端口是否在作用域内（与 host 判定分开，见 in_scope）。
+
+        - extra_ports：调用方显式声明的服务端口（docker 2375/k8s 6443/
+          ports 探测等「本职就是探其它端口」的模块），命中即放行；
+        - 目标显式写了端口（http://h:8080）：只允许该端口；
+        - 目标没写端口：只允许 http/https 默认端口 80/443（同主机
+          http->https 跳转不误杀，但 :2375 之类不顺带放行）。
+        """
+        if extra_ports and eff_port in {int(p) for p in extra_ports}:
+            return True
+        target_port = _explicit_port(urlparse(self.normalized_target()))
+        if target_port is not None:
+            return eff_port == target_port
+        return eff_port in (80, 443)
+
+    def in_scope(self, url: str, extra_ports=None) -> bool:
         """判断某 URL 是否在允许的作用域内（默认严格锁定目标主机本身）。
 
         未显式配置 scope 时只允许目标主机（host 完全相同），不会顺带把
         *.target 的子域也拉进来 —— 扫描器自作主张扩大范围属于越界。
         需要覆盖子域时，显式指定 --scope example.com 或 --scope *.example.com。
+
+        端口同样参与判定（此前只比 host，目标 :8080 时同主机 :2375
+        也会被当成作用域内直接请求）：规则见 _port_allowed；scope 条目
+        可写 ``example.com:8080`` 把该后缀的允许端口钉死为 8080，
+        不写端口则沿用目标端口规则（scope 只放宽主机，不放宽端口）。
+        extra_ports 供 docker/k8s/ports 等服务级模块显式声明其本职端口。
         """
-        host = (urlparse(url).hostname or "").lower().rstrip(".")
+        p = urlparse(normalize_url(url))
+        if (p.scheme or "").lower() not in _DEFAULT_PORTS:
+            return False
+        host = (p.hostname or "").lower().rstrip(".")
         if not host:
             return False
+        eff_port = _effective_port(p)
+        if eff_port is None or eff_port < 0:
+            return False
         if not self.scope:
-            return host == self.host().lower().rstrip(".")
-        for suffix in self.scope:
-            s = str(suffix).strip().lower().rstrip(".")
-            if not s:
+            return (host == self.host().lower().rstrip(".")
+                    and self._port_allowed(eff_port, extra_ports))
+        for entry in self.scope:
+            suffix, entry_port = _parse_scope_entry(entry)
+            if not suffix:
                 continue
-            while s.startswith("*.") or s.startswith("."):
-                s = s[2:] if s.startswith("*.") else s[1:]
-            if not s:
+            if not (host == suffix or host.endswith("." + suffix)):
                 continue
-            if host == s or host.endswith("." + s):
+            if entry_port is not None:
+                if eff_port == entry_port or (
+                        extra_ports and eff_port in {int(x) for x in extra_ports}):
+                    return True
+                continue
+            if self._port_allowed(eff_port, extra_ports):
                 return True
         return False
+
+
+# ---- 参数校验（第四批 16）-------------------------------------------
+# 此前 CLI/配置文件只做类型转换：--timeout -5、--delay -1、--rate -10、
+# --max-urls -3、--concurrency 100000 都照单全收，轻则行为怪异
+# （负延迟/负超时让请求层直接抛错或忙等），重则一上来开十万线程
+# 把本机拖垮。入口处统一校验，越界直接报错停扫，不静默钳制——
+# 用户写错了就该知道，而不是扫出一个和预期完全不同的结果。
+MAX_THREADS = 256
+MAX_CONCURRENCY = 64
+
+# 字段 -> (下限, 上限, 下限是否开区间, 说明)；0 表示不限制的字段下限为 0
+_NUMERIC_RULES = {
+    "timeout": (0.0, 600.0, True, "请求超时秒数"),
+    "threads": (1, MAX_THREADS, False, "并发线程数"),
+    "retries": (0, 10, False, "失败重试次数"),
+    "delay": (0.0, 60.0, False, "每请求延迟秒数"),
+    "jitter": (0.0, 60.0, False, "随机抖动秒数"),
+    "rate": (0.0, 10000.0, False, "全局最大请求数/秒（0=不限）"),
+    "max_urls": (1, 1000000, False, "最多爬取页面数"),
+    "max_depth": (0, 20, False, "爬取深度"),
+    "max_requests": (0, 10000000, False, "请求总预算（0=不限）"),
+    "max_combos": (0, 1000000, False, "单模板 payload 组合上限（0=不限）"),
+    "max_endpoints": (1, 100000, False, "端点候选上限"),
+    "dump_limit": (1, 10000, False, "SQLi 取数行数上限"),
+    "parallel_workers": (1, MAX_THREADS, False, "模块级并发数"),
+    "proxy_workers": (1, MAX_THREADS, False, "分布式 worker 并发"),
+    "max_evidence": (20, 100000, False, "报文缓冲条数"),
+}
+_INT_FIELDS = frozenset(
+    k for k, (lo, _hi, _open, _desc) in _NUMERIC_RULES.items()
+    if isinstance(lo, int))
+
+
+class ConfigError(ValueError):
+    """参数越界/未知模块名等配置错误（入口处报错停扫）。"""
+
+
+def validate_numeric(name: str, value) -> None:
+    """校验单个数值参数，越界/非有限抛 ConfigError。"""
+    rule = _NUMERIC_RULES.get(name)
+    if rule is None:
+        return
+    lo, hi, lo_open, desc = rule
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"参数 {name}（{desc}）需要数字，实际为 {value!r}")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ConfigError(f"参数 {name}（{desc}）不能是 {value}（非有限数）")
+    if name in _INT_FIELDS and int(value) != value:
+        raise ConfigError(f"参数 {name}（{desc}）需要整数，实际为 {value!r}")
+    if (value <= lo if lo_open else value < lo) or value > hi:
+        bound = f"({lo}, {hi}]" if lo_open else f"[{lo}, {hi}]"
+        raise ConfigError(
+            f"参数 {name}（{desc}）超出合法范围 {bound}，实际为 {value!r}")
+
+
+def validate_config(cfg) -> None:
+    """校验 ScanConfig 的全部数值字段（CLI/配置文件/GUI 共用）。"""
+    for name in _NUMERIC_RULES:
+        value = getattr(cfg, name, None)
+        if value is not None:
+            validate_numeric(name, value)
+
+
+def validate_concurrency(value) -> int:
+    """批量并发目标数校验（--concurrency），返回合法 int。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or int(value) != value:
+        raise ConfigError(f"参数 concurrency 需要整数，实际为 {value!r}")
+    if not 1 <= int(value) <= MAX_CONCURRENCY:
+        raise ConfigError(
+            f"参数 concurrency 超出合法范围 [1, {MAX_CONCURRENCY}]，"
+            f"实际为 {value!r}（极大并发会拖垮本机与目标）")
+    return int(value)
+
+
+def validate_skip_names(skip, known) -> None:
+    """--skip 写错模块名必须报错（此前静默失效，想跳过的照样跑）。
+
+    known 为合法模块名集合（含插件）；报错时给出最接近的候选。
+    """
+    unknown = sorted({str(s).strip().lower() for s in (skip or set())}
+                     - {str(k).lower() for k in known})
+    if not unknown:
+        return
+    import difflib
+    hints = []
+    for name in unknown:
+        close = difflib.get_close_matches(name, sorted(known), n=1)
+        hints.append(f"{name}（是否想写 {close[0]}？）" if close else name)
+    raise ConfigError(
+        f"--skip 含未知模块名: {', '.join(hints)}"
+        f"（合法模块: {', '.join(sorted(known))}）")

@@ -1,5 +1,31 @@
 # 更新日志
 
+## v14.4.0
+
+**P1 升级 + 模板修复 + 全面审查 20 项修复**：本地漏洞靶场验证 26/26，
+单测 129/129，全模块正常模式实测通过。
+
+### 🚀 P1 升级
+- 性能：ScanContext 全局共享 HTTPAdapter 连接池（cookie 隔离）
+- 插件/PoC：新增插件开发文档、poc_lint 模板校验、update_pocs 增量同步
+  （含本地补丁保留机制 local-patches.json，三方合并/冲突保护）
+- 报告：零依赖 PDF 导出（中文子集嵌入）、报告模板定制
+- GUI 拆分：gui/app.py 拆为 theme/widgets/views/controller
+
+### 🧩 模板修复（57 处）
+- severity=unknown 40 个逐个定级；binary matcher 引擎实现（7 个）；
+  xpath 转 regex（2 个）；坏 regex 修复（3 个，Go RE2→Python）；
+  非 HTTP 模板 5 个移至 pocs/unsupported/。8595 模板 lint 0 错误
+
+### 🐞 审查修复 20 项
+- 止血：GUI 漏导入、扫错目标、update_pocs 删除保护、
+  SARIF 默认不脱敏（--redact 才脱敏）、UI 泵异常恢复
+- 边界：passive 真被动、--no-exploit 真尊重
+- 可靠性：裸域名归一化、作用域重定向逐跳校验+比端口、配置出错停扫、
+  批量异常隔离、未授权匿名对照、payload 编码分层、matcher 判值
+- 系统性：基线签名（SSTI 随机大数双轮）、参数校验、指纹 CVE 区间修正、
+  --redact 脱敏补全、证据只附同请求、OOB 唯一 token
+
 ## v14.3.0 (gui)
 
 **图形界面重构**：布局重排 + 多目标并发 + 报文双栏同屏 + 自绘控件，

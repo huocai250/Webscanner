@@ -18,7 +18,7 @@ WEBDAV = ["PROPFIND", "MKCOL", "COPY", "MOVE"]
 
 class MethodScanner(BaseScanner):
     name = "methods"
-    passive = True   # OPTIONS 探测 + 单次危险方法测试，侵入性低
+    passive = True   # 被动时只发 OPTIONS 看 Allow，不实测危险方法
 
     def run(self):
         log("INFO", "HTTP 方法检测...")
@@ -27,7 +27,7 @@ class MethodScanner(BaseScanner):
 
     def _options(self):
         r = self.request("OPTIONS", self.target)
-        if not r:
+        if r is None:
             return set()
         allow = r.headers.get("Allow", "") + "," + r.headers.get("Access-Control-Allow-Methods", "")
         methods = {m.strip().upper() for m in allow.split(",") if m.strip()}
@@ -46,6 +46,16 @@ class MethodScanner(BaseScanner):
         return methods
 
     def _probe_dangerous(self, advertised):
+        if getattr(self.config, "passive", False):
+            # 真被动：绝不实发 PUT/DELETE/TRACE 等，只根据 OPTIONS
+            # 公布的 Allow 头报告（框架层也会拦截，这里显式跳过）。
+            for method, (severity, desc) in DANGEROUS.items():
+                if method in advertised:
+                    self.add("HTTP 方法", severity,
+                             f"{desc}（OPTIONS Allow 公布，未实测）",
+                             f"Allow: {', '.join(sorted(advertised))}",
+                             url=self.target, confidence="疑似")
+            return
         for method, (severity, desc) in DANGEROUS.items():
             r = self.request(method, self.target)
             if r is None:

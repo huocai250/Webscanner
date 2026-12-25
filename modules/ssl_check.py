@@ -28,6 +28,11 @@ class SSLChecker(BaseScanner):
         hostname = urlparse(self.target).hostname
         port = urlparse(self.target).port or 443
         self._check_cert(hostname, port)
+        if getattr(self.config, "passive", False):
+            # 逐个试旧 TLS 版本是主动协议探测；被动只看证书与
+            # 基线协商结果
+            log("SKIP", "被动模式跳过旧 TLS 协议探测")
+            return
         self._check_protocols(hostname, port)
 
     def _check_cert(self, hostname, port):

@@ -30,7 +30,7 @@ class HeaderPolicyScanner(BaseScanner):
     def run(self):
         log("INFO", "安全响应头策略深度检测（Referrer/Permissions/COOP/CORP 等）...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             return
         headers = {k.lower(): v for k, v in r.headers.items()}
         missing = []

@@ -209,7 +209,7 @@ class ReuseScanner(BaseScanner):
         此时「复用成功」无从证明，不再发包；基线 401/403 才发带凭据的请求。"""
         url = f"http://{host}:{port}/"
         try:
-            baseline = self.get(url)
+            baseline = self.get(url, anonymous=True, scope_ports={port})
         except Exception:                         # noqa: BLE001 - 作用域/预算拦截
             return False
         if baseline is None:
@@ -222,7 +222,8 @@ class ReuseScanner(BaseScanner):
             return False
         headers = {"Authorization": basic_auth_header(user, secret)}
         try:
-            resp = self.get(url, headers=headers)
+            resp = self.get(url, headers=headers, anonymous=True,
+                            scope_ports={port})
         except Exception:                         # noqa: BLE001 - 作用域/预算拦截
             return False
         if resp is None:

@@ -15,14 +15,14 @@ INTROSPECTION_QUERY = {"query": "{__schema{queryType{name}}}"}
 
 class GraphQLScanner(BaseScanner):
     name = "graphql"
-    passive = True
+    passive = False  # POST introspection 猜端点，非被动
 
     def run(self):
         log("INFO", "GraphQL introspection 检测...")
         for ep in ENDPOINTS:
             url = self.url(ep)
             r = self.post(url, json=INTROSPECTION_QUERY)
-            if not r:
+            if r is None:
                 continue
             body = (r.text or "")[:2000]
             if "__schema" in body and ("queryType" in body or '"data"' in body):

@@ -31,11 +31,97 @@ SEV_MAP = {
 _WEAK_TYPES = ("status", "size")
 
 
+def _as_list(value) -> list:
+    """标量包装成单元素列表（模板里 words/headers 写成单个字符串时
+    此前会被逐字符迭代）；None/空串 -> []。"""
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    return [value]
+
+
+def header_matcher_has_values(m) -> bool:
+    """header matcher 是否带值判据（带值才算内容校验，不算弱 matcher）。"""
+    if m.get("values") or m.get("value") or m.get("words"):
+        return True
+    headers = m.get("headers")
+    return isinstance(headers, dict) and any(headers.values())
+
+
+def match_header(m, resp_headers) -> bool:
+    """header matcher 判值（template_engine 与 poc_engine 共用）。
+
+    支持写法：
+      headers: ["X-Powered-By"]                    仅判存在
+      headers: ["X-Powered-By"], values: ["PHP"]   存在且值含 PHP
+      headers: {"X-Powered-By": "PHP"}             存在且值含 PHP
+      header: "X-Powered-By", value: "PHP"         单数写法
+      values: ["PHP"]                              任一头的值含 PHP
+    此前只判头名存在、完全忽略 values：写了 values: [PHP] 的模板
+    在任何带该头的站点（哪怕值是 ASP.NET）都会误报。头名大小写
+    不敏感；值默认大小写敏感，case-insensitive: true 时不敏感；
+    condition: and 时要求每个声明的头都命中（默认 or 任一命中）。
+    无任何判据（没头名也没值）返回 False。
+    """
+    ci = bool(m.get("case-insensitive", False))
+    cond = str(m.get("condition", "or")).lower()
+    present = {}
+    for k, v in (resp_headers or {}).items():
+        present.setdefault(str(k).lower(), []).append(str(v))
+
+    values = [str(v) for v in
+              _as_list(m.get("values")) + _as_list(m.get("value"))
+              + _as_list(m.get("words"))]
+
+    def value_ok(actual_values, expected):
+        for actual in actual_values:
+            for exp in expected:
+                if ci:
+                    if exp.lower() in actual.lower():
+                        return True
+                elif exp in actual:
+                    return True
+        return False
+
+    headers = m.get("headers")
+    if isinstance(headers, dict):
+        checks = []
+        for name, expected in headers.items():
+            actual = present.get(str(name).lower())
+            if not actual:
+                checks.append(False)
+            elif expected in (None, ""):
+                checks.append(True)
+            else:
+                checks.append(value_ok(actual, [str(expected)]))
+        if not checks:
+            return False
+        return all(checks) if cond == "and" else any(checks)
+
+    names = [str(n).lower() for n in
+             _as_list(headers) + _as_list(m.get("header"))]
+    if names:
+        checks = []
+        for name in names:
+            actual = present.get(name)
+            if not actual:
+                checks.append(False)
+            elif values:
+                checks.append(value_ok(actual, values))
+            else:
+                checks.append(True)
+        return all(checks) if cond == "and" else any(checks)
+    if values:
+        return value_ok([v for vs in present.values() for v in vs], values)
+    return False
+
+
 def _is_weak_matchers(matchers) -> bool:
     """一组 matcher 是否无法区分内容（在捕获式站点上必然全中）。"""
     for m in matchers:
         mtype = str(m.get("type", "status")).lower()
-        if mtype == "header" and not (m.get("values") or m.get("value")):
+        if mtype == "header" and not header_matcher_has_values(m):
             continue
         if mtype in _WEAK_TYPES:
             continue
@@ -158,9 +244,17 @@ class TemplateRunner:
         except Exception:
             return False
 
+    # 本引擎真实实现的 matcher 类型；未知类型一律不命中
+    _KNOWN_TYPES = frozenset({"status", "size", "word", "regex", "header"})
+
     def _match(self, m, resp, url=None, path=None) -> bool:
-        mtype = m.get("type")
-        part = m.get("part", "body")
+        mtype = str(m.get("type") or "").strip().lower()
+        if mtype not in self._KNOWN_TYPES:
+            # 未知类型此前 ok=False、再被 negative 翻成 True，
+            # 等于「写错的 matcher 恒命中」。未知/缺失类型直接不命中，
+            # negative 也不翻转。
+            return False
+        part = str(m.get("part", "body")).lower()
         neg = bool(m.get("negative", False))
         body = resp.text or ""
         header_blob = "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
@@ -173,29 +267,52 @@ class TemplateRunner:
                 hay = hay.replace(echo, " ")
                 hay = hay.replace(echo.lstrip("/"), " ")
         ci = bool(m.get("case-insensitive", False))
+        cond = str(m.get("condition", "or")).lower()
 
-        ok = False
         if mtype == "status":
-            ok = resp.status_code in (m.get("status") or [])
+            wanted = []
+            for code in _as_list(m.get("status")):
+                try:
+                    wanted.append(int(code))
+                except (TypeError, ValueError):
+                    continue
+            if not wanted:
+                return False
+            ok = resp.status_code in wanted
+        elif mtype == "size":
+            wanted = []
+            for size in _as_list(m.get("size")):
+                try:
+                    wanted.append(int(size))
+                except (TypeError, ValueError):
+                    continue
+            if not wanted:
+                return False
+            content = getattr(resp, "content", None)
+            length = len(content) if content is not None else len(body.encode())
+            ok = length in wanted
         elif mtype == "word":
-            words = m.get("words") or []
-            c = str(m.get("condition", "or")).lower()
+            words = [str(w) for w in _as_list(m.get("words"))]
+            if not words:
+                return False        # 空判据 + condition:and 此前 all([])=True
             h = hay.lower() if ci else hay
             checks = [(w.lower() if ci else w) in h for w in words]
-            ok = all(checks) if c == "and" else any(checks)
+            ok = all(checks) if cond == "and" else any(checks)
         elif mtype == "regex":
-            pats = m.get("regex") or []
-            c = str(m.get("condition", "or")).lower()
+            pats = [str(p) for p in _as_list(m.get("regex"))]
+            if not pats:
+                return False
             flags = re.I if ci else 0
             checks = []
-            for p in pats:
+            for pat in pats:
                 try:
-                    checks.append(bool(re.search(p, hay, flags)))
+                    checks.append(bool(re.search(pat, hay, flags)))
                 except re.error:
                     checks.append(False)
-            ok = all(checks) if c == "and" else any(checks)
-        elif mtype == "header":
-            names = [n.lower() for n in (m.get("headers") or [])]
-            present = {k.lower() for k in resp.headers.keys()}
-            ok = any(n in present for n in names)
+            ok = all(checks) if cond == "and" else any(checks)
+        else:  # header：判存在 + 判值（见 match_header）
+            if not (_as_list(m.get("headers")) or _as_list(m.get("header"))
+                    or m.get("values") or m.get("value") or m.get("words")):
+                return False
+            ok = match_header(m, resp.headers)
         return (not ok) if neg else ok

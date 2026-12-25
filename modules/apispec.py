@@ -25,7 +25,7 @@ from urllib.parse import urlencode, urlparse
 
 from core.categories import Category
 from core.colors import log
-from core.scanner import BaseScanner, build_session
+from core.scanner import BaseScanner, build_anon_session
 
 try:                       # YAML 规范（openapi.yaml 之类）为可选项
     import yaml
@@ -224,13 +224,6 @@ def parse_spec(spec):
 # --------------------------------------------------------------------
 # 会话 / URL 助手
 # --------------------------------------------------------------------
-def _drop_auth_headers(sess):
-    """清掉会话上可能带来身份的请求头。"""
-    for name in list(sess.headers.keys()):
-        if name.lower() in ("authorization", "cookie", "proxy-authorization"):
-            sess.headers.pop(name, None)
-
-
 def _request_with_session(scanner, sess, method, url, **kwargs):
     """临时把当前线程会话换成 sess，再走 scanner.request。
 
@@ -287,7 +280,7 @@ def _materialize(target, ep):
 # --------------------------------------------------------------------
 class APISpecScanner(BaseScanner):
     name = "apispec"
-    passive = True             # 只做读取与只读重放，被动模式下也安全
+    passive = False            # 批量端点重放探测，非被动
 
     MAX_ENDPOINTS = 80         # 最多测试的端点数（避免打爆目标）
     MAX_PARAMS_PER_ENDPOINT = 6
@@ -333,7 +326,7 @@ class APISpecScanner(BaseScanner):
         for path in SPEC_PATHS:
             url = self.url(path)
             resp = self.probe_get(url)
-            if not resp or resp.status_code != 200:
+            if resp is None or resp.status_code != 200:
                 continue
             data = _loads((resp.text or "")[:400000])
             if not isinstance(data, dict) or not isinstance(data.get("paths"), dict):
@@ -364,6 +357,10 @@ class APISpecScanner(BaseScanner):
         count = 0
         for ep in endpoints:
             url, _ = _materialize(self.target, ep)
+            # 无参端点也要登记：authz 的对比集靠 discovered_urls，
+            # 只登记带参注入点会漏掉 /api/users 这类接口
+            if ep["method"] == "GET":
+                self.ctx.add_discovered_url(url)
             for pname in list(ep["params"])[: self.MAX_PARAMS_PER_ENDPOINT]:
                 # add_injection_point(url, method, params, source)
                 self.ctx.add_injection_point(url, ep["method"], {pname: "1"}, "api")
@@ -377,7 +374,7 @@ class APISpecScanner(BaseScanner):
         # 写方法不重放写操作，降级成 GET 只读探测
         verb = ep["method"] if ep["method"] in ("GET", "HEAD", "OPTIONS") else "GET"
         anon = self._anon_request(verb, url, params=query or None)
-        if not anon or anon.status_code != 200 or not (anon.text or "").strip():
+        if anon is None or anon.status_code != 200 or not (anon.text or "").strip():
             return None
         if self.is_soft404(anon):
             return None
@@ -417,13 +414,8 @@ class APISpecScanner(BaseScanner):
     def _anon_session(self):
         with self._anon_lock:
             if self._anon is None:
-                sess = build_session(self.config)
-                try:
-                    sess.cookies.clear()
-                except Exception:
-                    pass
-                _drop_auth_headers(sess)
-                self._anon = sess
+                # 匿名会话：Cookie/Authorization/自定义凭据头全剥
+                self._anon = build_anon_session(self.config)
             sess = self._anon
         # 每次重放前清掉服务端此前下发的 Cookie（保持「无凭据」身份）
         try:

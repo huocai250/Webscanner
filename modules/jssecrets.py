@@ -42,7 +42,7 @@ class JSSecretScanner(BaseScanner):
     def run(self):
         log("INFO", "JavaScript 密钥/端点扫描...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             return
         js_urls = self._extract_js(r.text or "", r.url)
         if not js_urls:
@@ -62,7 +62,7 @@ class JSSecretScanner(BaseScanner):
 
     def _scan_js(self, url):
         r = self.get(url)
-        if not r or not r.text:
+        if r is None or not r.text:
             return None
         body = r.text
         # 1) 密钥检索（PATTERNS 已是纯凭据类，无需再排除 PII）

@@ -1,4 +1,4 @@
-# WebVulnScanner v14.3.0
+# WebVulnScanner v14.4.0
 
 > **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
 > Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
@@ -30,7 +30,7 @@
 | **自注册与自检** | 模块由 `core/registry.py` 统一发现，`--stats` 看模块数/规则数/登记遗漏；`--new-module NAME` 生成模块骨架 |
 | **分类常量化** | 79 个分类收归 `core/categories.py`，带别名归并与 OWASP Top 10 映射 |
 | **结果库与对比** | SQLite 入库（`--db`）、`--resume SCAN_ID` 续跑去重、`--diff SCAN_ID` 输出新增/已修复 |
-| **SARIF + 脱敏** | `--sarif out.sarif` 直接喂给 GitHub Code Scanning / DefectDojo；报告自动抹掉密码/令牌/PII（`--no-redact` 关闭） |
+| **SARIF + 脱敏** | `--sarif out.sarif` 直接喂给 GitHub Code Scanning / DefectDojo；默认不脱敏，加 `--redact` 才抹掉 Authorization/Cookie/密码/令牌/PII |
 | **OOB 回连确认** | 自带 HTTP 信标（`--oob-listen 0.0.0.0:8888`）或接 interactsh（`--oob-server`），Log4Shell 从「已发送」变成「确认回连」 |
 | **双账号越权与 API 规范** | `--auth-a/--auth-b` 带两份凭据对比响应；Swagger/OpenAPI 解析后逐端点重放查未授权 |
 | **服务扩展** | Docker API 未授权 / K8s kubelet+apiserver / SSH·SMB 弱口令 / 凭据复用（5 个新模块） |

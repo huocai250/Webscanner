@@ -82,7 +82,7 @@ class UploadScanner(BaseScanner):
         seen, out = set(), []
         for page in pages:
             r = self.probe_get(page)
-            if not r or not r.text:
+            if r is None or not r.text:
                 continue
             for form_html, action in self._iter_forms(r.text, page):
                 field, extra = self._file_field(form_html)
@@ -155,7 +155,7 @@ class UploadScanner(BaseScanner):
             executed = False
             for cand in candidates:
                 rr = self.get(cand)
-                if not rr or not rr.text:
+                if rr is None or not rr.text:
                     continue
                 if MARK in rr.text:
                     log("VULN", f"[上传-RCE] {filename} → {cand}")
@@ -206,7 +206,7 @@ class UploadScanner(BaseScanner):
             return False
         for cand in self._candidates(sh.text or "", "wvs_chain.wvs"):
             rr = self.get(cand)
-            if rr and MARK in (rr.text or ""):
+            if rr is not None and MARK in (rr.text or ""):
                 log("VULN", f"[上传-RCE] 两段式链命中 {cand}")
                 self.add("文件上传", "CRITICAL",
                          "两段式上传链成功：.htaccess 改写解析规则 + .wvs WebShell 执行",

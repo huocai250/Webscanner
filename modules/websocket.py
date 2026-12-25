@@ -27,15 +27,15 @@ class WebSocketScanner(BaseScanner):
         found = set()
         # 1) 页面/JS 中的 ws 端点
         r = self.baseline(self.target)
-        if r and r.text:
+        if r is not None and r.text:
             for m in WS_RE.finditer(r.text):
                 found.add(m.group(0))
             # 抓取内联/外链 JS 里的
             for jm in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', r.text, re.I):
                 ju = urljoin(r.url, jm.group(1))
                 if urlparse(ju).netloc == urlparse(self.target).netloc:
-                    jr = self.get(ju)
-                    if jr and jr.text:
+                    jr = self.get(ju)   # 页面已发现的 JS，非猜测路径
+                    if jr is not None and jr.text:
                         for m in WS_RE.finditer(jr.text):
                             found.add(m.group(0))
         is_https = self.target.startswith("https")
@@ -54,8 +54,8 @@ class WebSocketScanner(BaseScanner):
 
     def _probe_rt(self, entry):
         path, label, signs = entry
-        r = self.get(self.url(path))
-        if r and r.status_code in (200, 101, 400) and \
+        r = self.probe_get(self.url(path))  # 猜端点，被动不发
+        if r is not None and r.status_code in (200, 101, 400) and \
            any(s in (r.text or "") for s in signs):
             self.add("信息泄露", "INFO",
                      f"发现 {label} 端点: {path}（请核实鉴权与 Origin 校验）",

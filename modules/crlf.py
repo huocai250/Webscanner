@@ -8,15 +8,17 @@ Author: 火柴 | GitHub: huocai250
 """
 from core.scanner import BaseScanner
 from core.colors import log
-from utils.http import build_url
+from utils.http import Raw, build_url, encode_form
 
 MARKER = "wvscrlf"
+# Raw：%0d%0a 是预编码，wire 上原样出现、服务端解码一次成 CRLF；
+# 若再 urlencode 会变 %250d%250a，解码后只是字面串，注入失效。
 PAYLOADS = [
-    f"%0d%0a{MARKER}: 1",
-    f"%0D%0A{MARKER}: 1",
-    f"%E5%98%8A%E5%98%8D{MARKER}: 1",   # Unicode 变体绕过
-    f"test%0d%0a{MARKER}: 1",
-    f"%0a{MARKER}: 1",
+    Raw(f"%0d%0a{MARKER}: 1"),
+    Raw(f"%0D%0A{MARKER}: 1"),
+    Raw(f"%E5%98%8A%E5%98%8D{MARKER}: 1"),   # Unicode 变体绕过
+    Raw(f"test%0d%0a{MARKER}: 1"),
+    Raw(f"%0a{MARKER}: 1"),
 ]
 
 
@@ -36,10 +38,13 @@ class CRLFScanner(BaseScanner):
             test = dict(params)
             test[pname] = payload
             if method == "POST":
-                r = self.post(url, data=test, allow_redirects=False)
+                r = self.post(url, data=encode_form(test),
+                              headers={"Content-Type":
+                                       "application/x-www-form-urlencoded"},
+                              allow_redirects=False)
             else:
                 r = self.get(build_url(url, test), allow_redirects=False)
-            if not r:
+            if r is None:
                 continue
             # 注入的头是否出现在响应头里
             if MARKER in {k.lower() for k in r.headers.keys()}:

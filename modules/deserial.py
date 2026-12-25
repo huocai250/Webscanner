@@ -80,7 +80,7 @@ class DeserializationScanner(BaseScanner):
             out.append((f"Cookie[{k}]", v))
         # 目标响应的 Set-Cookie 值 + 爬虫发现的参数值
         r = self.baseline(self.target)
-        if r:
+        if r is not None:
             for k, v in r.headers.items():
                 if k.lower() == "set-cookie":
                     for part in v.split(";"):

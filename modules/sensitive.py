@@ -95,7 +95,7 @@ class SensitiveInfoScanner(BaseScanner):
 
     def _scan_page(self):
         r = self.baseline()
-        if not r:
+        if r is None:
             return
         for name, (pattern, severity) in PATTERNS.items():
             matches = re.findall(pattern, r.text)
@@ -111,7 +111,8 @@ class SensitiveInfoScanner(BaseScanner):
     def _check_file(self, entry):
         path, severity, desc = entry
         url = self.url(path)
-        r = self.get(url, allow_redirects=False)
+        # 猜测敏感文件走 probe_get：被动不发（get 直连会绕过被动拦截）
+        r = self.probe_get(url, allow_redirects=False)
         if r is None or r.status_code != 200:
             return None
         body = r.text or ""

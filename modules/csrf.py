@@ -25,7 +25,7 @@ class CSRFScanner(BaseScanner):
     def run(self):
         log("INFO", "CSRF 检测...")
         r = self.baseline()
-        if not r:
+        if r is None:
             return
         forms = extract_forms(r.text, self.target)
         post_forms = [f for f in forms if f["method"] == "POST"]

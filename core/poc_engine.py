@@ -23,6 +23,8 @@ import re
 import string
 from urllib.parse import quote, unquote, urlparse
 
+from core.template_engine import header_matcher_has_values, match_header
+
 SEV_MAP = {
     "info": "INFO", "low": "LOW", "medium": "MEDIUM",
     "high": "HIGH", "critical": "CRITICAL",
@@ -428,7 +430,7 @@ _WEAK_MATCHER_TYPES = ("status", "size")
 def _weak_matchers(matchers) -> bool:
     for m in matchers:
         mtype = str(m.get("type", "status")).lower()
-        if mtype == "header" and not (m.get("values") or m.get("value")):
+        if mtype == "header" and not header_matcher_has_values(m):
             continue
         if mtype in _WEAK_MATCHER_TYPES:
             continue
@@ -686,6 +688,25 @@ class PocRunner:
             return header_blob + "\n" + body
         return body
 
+    def _part_bytes(self, resp, part, state=None):
+        """_part_text 的字节版，供 binary matcher 在原始响应字节上匹配
+        （SQLite/ZIP 等文件头含 \\x00，文本解码会破坏）。"""
+        part = (part or "body").lower()
+        m = re.match(r"^(body|header|all_headers|raw|response|all)_(\d+)$", part)
+        if m and state:
+            base, idx = m.group(1), int(m.group(2))
+            prev = (state.get("responses") or [])
+            if 0 < idx <= len(prev):
+                return self._part_bytes(prev[idx - 1], base, None)
+        content = resp.content or b""
+        header_blob = "\n".join(
+            f"{k}: {v}" for k, v in resp.headers.items()).encode("utf-8", "ignore")
+        if part in ("header", "all_headers"):
+            return header_blob
+        if part in ("raw", "response", "all"):
+            return header_blob + b"\n\n" + content
+        return content
+
     # ---- 匹配器 ----
     def _match(self, req, resp, state, req_index):
         matchers = req.get("matchers") or []
@@ -700,48 +721,97 @@ class PocRunner:
         results = [self._match_one(m, resp, state, req_index) for m in matchers]
         return all(results) if cond == "and" else any(results)
 
+    # 本引擎真实实现的 matcher 类型；未知类型一律不命中
+    _KNOWN_MATCHER_TYPES = frozenset(
+        {"status", "size", "word", "regex", "binary", "header", "dsl"})
+
     def _match_one(self, m, resp, state, req_index):
-        mtype = m.get("type")
+        mtype = str(m.get("type") or "").strip().lower()
+        if mtype not in self._KNOWN_MATCHER_TYPES:
+            # 未知类型此前 ok=False、再被 negative 翻成 True 恒命中
+            return False
         neg = bool(m.get("negative", False))
         ci = bool(m.get("case-insensitive", False))
         part = m.get("part", "body")
+        cond = str(m.get("condition", "or")).lower()
 
-        ok = False
+        def _list(value):
+            if value is None or value == "":
+                return []
+            return list(value) if isinstance(value, (list, tuple)) else [value]
+
         if mtype == "status":
-            ok = resp.status_code in (m.get("status") or [])
+            wanted = []
+            for code in _list(m.get("status")):
+                try:
+                    wanted.append(int(code))
+                except (TypeError, ValueError):
+                    continue
+            if not wanted:
+                return False
+            ok = resp.status_code in wanted
         elif mtype == "size":
-            cl = len(resp.content or b"")
-            ok = cl in (m.get("size") or [])
+            wanted = []
+            for size in _list(m.get("size")):
+                try:
+                    wanted.append(int(size))
+                except (TypeError, ValueError):
+                    continue
+            if not wanted:
+                return False
+            ok = len(resp.content or b"") in wanted
         elif mtype == "word":
+            words = [str(w) for w in _list(m.get("words"))]
+            if not words:
+                return False        # 空判据 + and 此前 all([])=True
             hay = self._part_text(resp, part, state)
-            words = m.get("words") or []
-            c = str(m.get("condition", "or")).lower()
             if ci:
                 hay = hay.lower()
                 words = [w.lower() for w in words]
             checks = [w in hay for w in words]
-            ok = all(checks) if c == "and" else any(checks)
+            ok = all(checks) if cond == "and" else any(checks)
         elif mtype == "regex":
+            pats = [str(p) for p in _list(m.get("regex"))]
+            if not pats:
+                return False
             hay = self._part_text(resp, part, state)
-            pats = m.get("regex") or []
-            c = str(m.get("condition", "or")).lower()
             flags = re.I if ci else 0
             checks = []
-            for p in pats:
+            for pat in pats:
                 try:
-                    checks.append(bool(re.search(p, hay, flags)))
+                    checks.append(bool(re.search(pat, hay, flags)))
                 except re.error:
                     checks.append(False)
-            ok = all(checks) if c == "and" else any(checks)
+            ok = all(checks) if cond == "and" else any(checks)
+        elif mtype == "binary":
+            # nuclei binary matcher：hex 编码的字节串（如 SQLite 头
+            # 53514C69746520666F726D6174203300）在响应原始字节中出现
+            hexes = _list(m.get("binary"))
+            if not hexes:
+                return False
+            hay = self._part_bytes(resp, part, state)
+            checks = []
+            for h in hexes:
+                try:
+                    needle = bytes.fromhex(str(h).replace(" ", ""))
+                except ValueError:
+                    checks.append(False)
+                    continue
+                checks.append(bool(needle) and needle in hay)
+            ok = all(checks) if cond == "and" else any(checks)
         elif mtype == "header":
-            names = [n.lower() for n in (m.get("headers") or [])]
-            present = {k.lower() for k in resp.headers.keys()}
-            ok = any(n in present for n in names)
-        elif mtype == "dsl":
-            exprs = m.get("dsl") or []
-            c = str(m.get("condition", "or")).lower()
-            checks = [dsl_match(e, self._dsl_fields(resp, state, req_index)) for e in exprs]
-            ok = all(checks) if c == "and" else any(checks)
+            # 判存在 + 判值（与 template_engine 共用，见 match_header）
+            if not (_list(m.get("headers")) or _list(m.get("header"))
+                    or m.get("values") or m.get("value") or m.get("words")):
+                return False
+            ok = match_header(m, resp.headers)
+        else:  # dsl
+            exprs = _list(m.get("dsl"))
+            if not exprs:
+                return False
+            checks = [dsl_match(e, self._dsl_fields(resp, state, req_index))
+                      for e in exprs]
+            ok = all(checks) if cond == "and" else any(checks)
         return (not ok) if neg else ok
 
     def _dsl_fields(self, resp, state, req_index):

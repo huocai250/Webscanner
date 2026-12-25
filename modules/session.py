@@ -17,7 +17,7 @@ class SessionScanner(BaseScanner):
     def run(self):
         log("INFO", "会话固定检测（是否接受攻击者预置会话 ID）...")
         base = self.baseline(self.target)
-        if not base:
+        if base is None:
             return
         # 会话 Cookie 名：优先从响应头取；取不到则从共享 Cookie 罐里找
         # （扫描中途 Session 已持有该 Cookie，响应可能不再重复 Set-Cookie）
@@ -28,7 +28,7 @@ class SessionScanner(BaseScanner):
         # 预置一个我们自造的会话 ID，看服务端是否「接受并保留」而不重新签发
         forged = "wvsFIXED1234567890"
         r = self.get(self.target, headers={"Cookie": f"{name}={forged}"})
-        if not r:
+        if r is None:
             return
         new_set = r.headers.get("Set-Cookie", "")
         # 若响应没有为该 Cookie 重新签发新值 => 疑似接受固定会话
@@ -74,7 +74,7 @@ class SensitiveCacheScanner(BaseScanner):
 
     def _check(self, url):
         r = self.probe_get(url)
-        if not r or r.status_code != 200:
+        if r is None or r.status_code != 200:
             return None
         body = r.text or ""
         # 页面看起来含敏感/个性化内容

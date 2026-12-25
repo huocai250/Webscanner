@@ -39,14 +39,14 @@ class DOMXSSScanner(BaseScanner):
     def run(self):
         log("INFO", "DOM XSS 汇聚点静态分析...")
         r = self.baseline(self.target)
-        if not r or not r.text:
+        if r is None or not r.text:
             return
         docs = [(self.target, r.text)]
         for jm in re.finditer(r'<script[^>]+src=["\']([^"\']+)["\']', r.text, re.I):
             ju = urljoin(r.url, jm.group(1))
             if urlparse(ju).netloc == urlparse(self.target).netloc:
                 jr = self.get(ju)
-                if jr and jr.text:
+                if jr is not None and jr.text:
                     docs.append((ju, jr.text))
             cap = int(getattr(self.config, "max_endpoints", MAX_JS) or MAX_JS)
             if len(docs) >= cap:

@@ -117,7 +117,14 @@ class PoCScanner(BaseScanner):
         stats = poc_stats(templates)
         selected = self._select(templates)
         canary = getattr(cfg, "canary", None)
-        oob_ok = canary_usable(canary)
+        oob = getattr(self.ctx, "oob", None)
+        if oob is not None and oob.usable():
+            # 有真实信标时 OOB 模板走信标域名（每模板随机子域 token
+            # 由 PocRunner 生成），不再要求另配 --canary
+            canary = oob.domain
+            oob_ok = True
+        else:
+            oob_ok = canary_usable(canary)
 
         # 没有可用的 collaborator 时，OOB 模板的探测标记无处回连，只会制造噪音
         if not oob_ok:
@@ -139,7 +146,7 @@ class PoCScanner(BaseScanner):
 
         log("INFO", f"PoC 扫描：库 {stats['total']} 个（可运行 {stats['runnable']} / "
                     f"本引擎支持 {stats['supported']}），选中 {len(selected)} 个执行")
-        runner = PocRunner(self, selected, canary=getattr(cfg, "canary", None))
+        runner = PocRunner(self, selected, canary=canary)
         results = self.map(
             lambda t: (t, runner.run_template(t)), selected,
             workers=max(1, min(self.threads, len(selected))))

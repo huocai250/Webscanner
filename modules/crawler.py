@@ -18,6 +18,7 @@ class Crawler(BaseScanner):
         cfg = self.config
         # 始终把种子 URL 自身登记为注入点（若带参数）
         self._register_url(self.config.normalized_target())
+        self.ctx.add_discovered_url(self.config.normalized_target())
 
         if not cfg.crawl:
             log("SKIP", "爬虫已禁用，仅测试种子 URL")
@@ -45,11 +46,18 @@ class Crawler(BaseScanner):
             visited.add(norm)
 
             r = self.get(norm)
-            if not r or "text/html" not in r.headers.get("Content-Type", ""):
+            if r is None:
+                continue
+            # 先登记、再按 Content-Type 决定是否解析链接：JSON 接口
+            # （/api/users?id=1）等非 HTML 资源同样是注入点/越权
+            # 对比目标，此前在登记前就 continue 把它们全丢了。
+            # 注意 bool(r) 是 status<400，404/500 页面也要登记。
+            self._register_url(norm)
+            self.ctx.add_discovered_url(norm)
+            if "text/html" not in r.headers.get("Content-Type", ""):
                 continue
             page_count += 1
 
-            self._register_url(norm)
             html = r.text
             if renderer is not None and depth == 0:
                 rendered = renderer.html(norm)

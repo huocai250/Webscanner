@@ -58,7 +58,7 @@ class PIIScanner(BaseScanner):
 
     def _scan(self, url, reported):
         r = self.probe_get(url)
-        if not r or not r.text:
+        if r is None or not r.text:
             return []
         body = r.text
         found = []

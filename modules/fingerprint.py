@@ -131,7 +131,7 @@ class Fingerprinter(BaseScanner):
     def run(self):
         log("INFO", "指纹识别（服务器/框架/CMS/CDN/WAF）...")
         r = self.baseline(self.target)
-        if not r:
+        if r is None:
             log("WARN", "无法获取响应，跳过指纹识别")
             return
 
@@ -160,7 +160,7 @@ class Fingerprinter(BaseScanner):
             elif where == "body":
                 hay = body[:60000]
             if hay and re.search(pattern, hay, re.I):
-                version = self._version_for(name, cat, headers, generator)
+                version = self._version_for(name, cat, headers, generator, body)
                 self.ctx.add_fingerprint(name, cat, version)
 
         fps = self.ctx.fingerprints
@@ -184,7 +184,7 @@ class Fingerprinter(BaseScanner):
             log("INFO", "  未匹配到已知指纹")
 
     @staticmethod
-    def _version_for(name, category, headers, generator) -> str:
+    def _version_for(name, category, headers, generator, body="") -> str:
         """按来源精确取版本，避免把 CMS 的 generator 版本误套到语言/服务器上。"""
         # 语言/框架：优先从 x-powered-by 抓「名称/版本」
         xpb = headers.get("x-powered-by", "")
@@ -197,8 +197,17 @@ class Fingerprinter(BaseScanner):
         # 服务器：从 Server 头抓
         if category == "服务器":
             return _match(rf'{re.escape(name)}[/ ]([\d.]+)', headers.get("server", ""))
-        # CMS：才用 meta generator 的版本
-        if category == "CMS" and generator:
+        # 前端库：从资源路径取版本（此前恒为空，jQuery/Bootstrap
+        # 的版本 CVE 规则永远不会命中）
+        if name == "jQuery":
+            return _match(r'jquery[-.]([\d]+\.[\d]+\.[\d]+)', body)
+        if name == "Bootstrap":
+            return (_match(r'bootstrap[-/]([\d]+\.[\d]+\.[\d]+)', body)
+                    or _match(r'bootstrap/([\d]+\.[\d]+\.[\d]+)/', body))
+        # CMS：才用 meta generator 的版本，且 generator 须写明该
+        # CMS 名字——否则会把别的组件版本套到这个 CMS 头上
+        if category == "CMS" and generator \
+                and name.lower() in generator.lower():
             return _match(r'([\d]+\.[\d.]+)', generator)
         return ""
 

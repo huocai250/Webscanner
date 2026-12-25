@@ -37,14 +37,14 @@ class HTTPParamPollutionScanner(BaseScanner):
         # 单值基线
         single = dict(params); single[pname] = va
         r1 = self.get(build_url(url, single))
-        if not r1 or va not in (r1.text or ""):
+        if r1 is None or va not in (r1.text or ""):
             return None          # 参数本身不参与输出，HPP 无从观测
         # 重复参数：手动拼接 query（build_url 会去重，故直接构造）
         base = build_url(url, {k: v for k, v in params.items() if k != pname})
         sep = "&" if "?" in base else "?"
         dup_url = f"{base}{sep}{pname}={va}&{pname}={vb}"
         r2 = self.get(dup_url)
-        if not r2 or not r2.text:
+        if r2 is None or not r2.text:
             return None
         body = r2.text
         has_a, has_b = va in body, vb in body

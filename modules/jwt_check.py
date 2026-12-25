@@ -13,7 +13,7 @@ import json
 import hmac
 import base64
 import hashlib
-from core.scanner import BaseScanner, build_session
+from core.scanner import BaseScanner
 from core.colors import log
 
 JWT_RE = re.compile(r'eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*')
@@ -140,14 +140,14 @@ class JWTScanner(BaseScanner):
         for v in list(self.config.cookies.values()) + list(self.config.headers.values()):
             toks += JWT_RE.findall(str(v))
         r = self.baseline(self.target)
-        if r:
+        if r is not None:
             blob = " ".join(f"{k}: {v}" for k, v in r.headers.items())
             toks += JWT_RE.findall(blob)
             toks += JWT_RE.findall(r.text or "")
         # 主动探测签发端点 / 受保护端点，抓 Set-Cookie 与正文里的 token
         for path in AUTH_PATHS + PROTECTED_PATHS:
             rr = self.probe_get(self.url(path))
-            if not rr:
+            if rr is None:
                 continue
             blob = " ".join(f"{k}: {v}" for k, v in rr.headers.items())
             toks += JWT_RE.findall(blob)
@@ -197,6 +197,8 @@ class JWTScanner(BaseScanner):
                      evidence=f"claims={list(payload.keys())}", url=self.target,
                      confidence="信息", tag=f"jwt-claim:{short}")
 
+        if getattr(self.config, "passive", False):
+            return                      # 真被动：不爆破、不伪造、不重放
         if not getattr(self.config, "exploit", True):
             return
 
@@ -246,22 +248,18 @@ class JWTScanner(BaseScanner):
                      confidence="确认", tag=f"jwt-algnone:{forged[:16]}")
 
     def _anon_get(self, url, headers=None):
-        """不带任何 Cookie 的「未认证」请求。
+        """不带任何既有凭据的「未认证」请求（显式 headers 除外）。
 
-        不能用 self.get()：requests 会自动把上一步 /login 拿到的 Set-Cookie
-        存进 session jar，之后访问受保护端点直接 200，导致伪造 token 的
-        「鉴权是否被绕过」判断永远为假。
+        此前自建 session 只清 Cookie、却保留了配置里的 Authorization
+        等自定义头，基线请求其实是已认证的，伪造 token 的对照失效。
+        现走框架 anonymous 会话：Cookie/Authorization/自定义头全剥，
+        作用域/重定向/限速/预算也一并受约束；调用方显式传的伪造
+        Authorization/Cookie 是探针本身，原样发送。
         """
-        if getattr(self, "_anon", None) is None:
-            self._anon = build_session(self.config)
-            self._anon.cookies.clear()
-        try:
-            r = self._anon.get(url, timeout=self.timeout, headers=headers or {},
-                               allow_redirects=True)
-        except Exception:
+        if getattr(self.config, "passive", False) \
+                or not getattr(self.config, "exploit", True):
             return None
-        self.result.incr_requests()
-        return r
+        return self.get(url, headers=headers or None, anonymous=True)
 
     def _replay(self, forged, original, expect_change=False):
         """在「需要鉴权」的端点上重放伪造 token，只有鉴权被绕过才算命中。
@@ -283,7 +281,7 @@ class JWTScanner(BaseScanner):
                 continue          # 公开端点或不可达，不能作为鉴权判据
             for headers in variants:
                 r = self._anon_get(ep, headers=headers)
-                if r and 200 <= r.status_code < 300:
+                if r is not None and 200 <= r.status_code < 300:
                     log("VULN", f"[JWT] 伪造 token 被 {ep} 接受（原状态 {base.status_code}）")
                     return True
         return False

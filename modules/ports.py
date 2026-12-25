@@ -165,7 +165,8 @@ class PortScanner(BaseScanner):
         for scheme in ("http", "https"):
             url = f"{scheme}://{host}:{port}{path}"
             r = self.get(url, timeout=min(self.timeout, 5.0),
-                         allow_redirects=False, verify=False)
+                         allow_redirects=False, verify=False,
+                         anonymous=True, scope_ports={port})
             if r is None:
                 continue
             body = (r.text or "")[:2000]

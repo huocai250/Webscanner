@@ -23,11 +23,11 @@ class CachePoisonScanner(BaseScanner):
     def run(self):
         log("INFO", "Web 缓存投毒指示检测（非缓存键头反射）...")
         base = self.baseline(self.target)
-        cacheable = self._is_cacheable(base) if base else False
+        cacheable = self._is_cacheable(base) if base is not None else False
 
         for h in UNKEYED_HEADERS:
             r = self.get(self.target, headers={h: MARKER})
-            if not r:
+            if r is None:
                 continue
             body = r.text or ""
             hdr_blob = " ".join(f"{k}: {v}" for k, v in r.headers.items())

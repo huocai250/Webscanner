@@ -95,6 +95,7 @@ class ScanResult:
         self._lock = threading.Lock()
         self.request_count = 0                # 统计发出的请求数
         self.chains: List[Dict] = []          # 攻击链（v13）
+        self.error: Optional[str] = None      # 批量扫描单目标失败原因
 
     def add(self, category: str, severity: str, detail: str,
             evidence: str = "", url: str = "", confidence: str = "确认",

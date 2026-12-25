@@ -59,7 +59,7 @@ class OpenRedirectScanner(BaseScanner):
                 r = self.post(url, data=test, allow_redirects=False)
             else:
                 r = self.get(build_url(url, test), allow_redirects=False)
-            if not r:
+            if r is None:
                 continue
             # 1) Location 头跳转
             if r.status_code in (301, 302, 303, 307, 308):

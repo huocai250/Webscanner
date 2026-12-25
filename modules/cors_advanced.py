@@ -28,7 +28,7 @@ class CORSAdvancedScanner(BaseScanner):
         ]
         for origin, desc, sev in origins:
             r = self.get(self.target, headers={"Origin": origin})
-            if not r:
+            if r is None:
                 continue
             acao = r.headers.get("Access-Control-Allow-Origin", "")
             acac = r.headers.get("Access-Control-Allow-Credentials", "")

@@ -25,8 +25,8 @@ class WellKnownScanner(BaseScanner):
         self._security_txt()
 
     def _robots(self):
-        r = self.get(self.url("/robots.txt"))
-        if not r or r.status_code != 200 or "Disallow" not in (r.text or ""):
+        r = self.probe_get(self.url("/robots.txt"))  # 猜路径走 probe_get，被动不发
+        if r is None or r.status_code != 200 or "Disallow" not in (r.text or ""):
             return
         disallow = re.findall(r'(?i)Disallow:\s*(\S+)', r.text)
         interesting = [d for d in disallow
@@ -43,8 +43,8 @@ class WellKnownScanner(BaseScanner):
 
     def _sitemap(self):
         for p in ("/sitemap.xml", "/sitemap_index.xml"):
-            r = self.get(self.url(p))
-            if r and r.status_code == 200 and "<url" in (r.text or "") + (r.text or ""):
+            r = self.probe_get(self.url(p))
+            if r is not None and r.status_code == 200 and "<url" in (r.text or "") + (r.text or ""):
                 urls = len(re.findall(r'<loc>', r.text))
                 self.add("信息泄露", "INFO",
                          f"sitemap 暴露站点结构（约 {urls} 个 URL）",
@@ -53,8 +53,8 @@ class WellKnownScanner(BaseScanner):
 
     def _crossdomain(self):
         for p in ("/crossdomain.xml", "/clientaccesspolicy.xml"):
-            r = self.get(self.url(p))
-            if not r or r.status_code != 200:
+            r = self.probe_get(self.url(p))
+            if r is None or r.status_code != 200:
                 continue
             body = r.text or ""
             if re.search(r'domain=["\']\*["\']', body) or 'uri="*"' in body:
@@ -65,8 +65,8 @@ class WellKnownScanner(BaseScanner):
 
     def _security_txt(self):
         for p in ("/.well-known/security.txt", "/security.txt"):
-            r = self.get(self.url(p))
-            if r and r.status_code == 200 and "Contact" in (r.text or ""):
+            r = self.probe_get(self.url(p))
+            if r is not None and r.status_code == 200 and "Contact" in (r.text or ""):
                 self.add("信息泄露", "INFO",
                          "存在 security.txt（安全联系方式，属良好实践）",
                          url=r.url, confidence="信息")

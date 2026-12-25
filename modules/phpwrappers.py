@@ -37,7 +37,7 @@ class PHPWrapperScanner(BaseScanner):
         for probe in probes:
             test = dict(params); test[pname] = probe
             r = self.post(url, data=test) if method == "POST" else self.get(build_url(url, test))
-            if not r or not r.text:
+            if r is None or not r.text:
                 continue
             if self._looks_base64_blob(r.text):
                 log("VULN", f"[PHP包装器] 参数 {pname} 解析 php://filter")
@@ -51,7 +51,7 @@ class PHPWrapperScanner(BaseScanner):
         data_probe = "data://text/plain;base64," + base64.b64encode(marker.encode()).decode()
         test = dict(params); test[pname] = data_probe
         r = self.post(url, data=test) if method == "POST" else self.get(build_url(url, test))
-        if r and marker in (r.text or ""):
+        if r is not None and marker in (r.text or ""):
             log("VULN", f"[PHP包装器] 参数 {pname} 解析 data://")
             self.add("文件包含", "HIGH",
                      f"参数 '{pname}' 支持 data:// 包装器（回显了注入的无害数据），"

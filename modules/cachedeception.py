@@ -14,14 +14,14 @@ class CacheDeceptionScanner(BaseScanner):
     def run(self):
         log("INFO", "Web 缓存欺骗检测（伪静态后缀）...")
         base = self.baseline(self.target)
-        if not base:
+        if base is None:
             return
         # 在路径后追加伪静态后缀，若仍返回动态内容且响应被标记可缓存 => 风险
         for suffix in ("/wvscache.css", "/wvscache.js", "%2fwvscache.css",
                        ";wvscache.css", "/..%2fwvscache.css"):
             url = self.target.rstrip("/") + suffix
             r = self.get(url)
-            if not r or r.status_code != 200:
+            if r is None or r.status_code != 200:
                 continue
             body = r.text or ""
             # 返回了和首页类似的动态内容（含表单/脚本），且响应可缓存
@@ -59,8 +59,8 @@ class OAuthScanner(BaseScanner):
         # 1) 页面/重定向中发现 OAuth 授权链接
         found = False
         for p in self.AUTH_PATHS:
-            r = self.get(self.url(p))
-            if r and r.status_code in (200, 302, 400) and \
+            r = self.probe_get(self.url(p))  # 猜端点，被动不发
+            if r is not None and r.status_code in (200, 302, 400) and \
                any(k in (r.text or "") + str(r.headers) for k in
                    ("client_id", "redirect_uri", "response_type", "invalid_client",
                     "unsupported_response_type")):
@@ -71,16 +71,21 @@ class OAuthScanner(BaseScanner):
 
     def _check_endpoint(self, ep, r):
         # 检测 redirect_uri 是否宽松（接受任意回调）—— 仅用无害探测域观察
-        test = ep + "?response_type=code&client_id=test&redirect_uri=https://wvs.evil.example/cb"
-        rr = self.get(test, allow_redirects=False)
-        if rr and rr.status_code in (301, 302, 303, 307):
+        # evil redirect_uri 是主动探针，被动模式只报告端点存在
+        if not getattr(self.config, "passive", False):
+            test = ep + "?response_type=code&client_id=test&redirect_uri=https://wvs.evil.example/cb"
+            rr = self.probe_get(test, allow_redirects=False)
+            self._check_redirect(ep, rr)
+        # state 缺失提示（无法完全判定，给信息级）
+        self.add("信息泄露", "INFO",
+                 f"发现 OAuth/OIDC 授权端点 {urlparse(ep).path}；请确认强制校验 "
+                 "redirect_uri 白名单、启用 state/PKCE 防 CSRF", url=ep, confidence="信息")
+
+    def _check_redirect(self, ep, rr):
+        if rr is not None and rr.status_code in (301, 302, 303, 307):
             loc = rr.headers.get("Location", "")
             if "wvs.evil.example" in loc:
                 self.add("开放重定向", "HIGH",
                          "OAuth 端点接受任意 redirect_uri（重定向到未注册回调），可致令牌窃取",
                          evidence=f"redirect_uri 反射到 {loc[:80]}", url=ep)
                 log("VULN", "[OAuth] redirect_uri 校验缺失")
-        # state 缺失提示（无法完全判定，给信息级）
-        self.add("信息泄露", "INFO",
-                 f"发现 OAuth/OIDC 授权端点 {urlparse(ep).path}；请确认强制校验 "
-                 "redirect_uri 白名单、启用 state/PKCE 防 CSRF", url=ep, confidence="信息")
