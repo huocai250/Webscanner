@@ -1,239 +1,464 @@
-# WebVulnScanner v14.4.0
+# WebVulnScanner
 
-> **全功能 Web 漏洞扫描工具｜检测 + 利用验证 + 攻击链编排**
-> Author: 火柴 | GitHub: [huocai250](https://github.com/huocai250)
-> ⚠️ **仅供授权渗透测试与安全研究使用，未经授权扫描属于违法行为！**
+<p align="center">
+  <strong>全功能 Web 漏洞扫描工具：检测、验证、攻击链编排与报告交付</strong>
+</p>
 
-一句话：给它一个域名，它把**资产指纹 → 注入点 → 漏洞验证 → 利用取证 → 服务级利用 → 攻击链 → 整改建议**这一整条链走完，
-报告里的每条结论后面都有可复现的输出（`root:x:0:0:`、`version()=5.7.44`、`uid=0(root)`、shell 回显、拿到的会话凭据），
-而不是「疑似」两个字。
+<p align="center">
+  <img alt="Version" src="https://img.shields.io/badge/version-v14.4.0-blue">
+  <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
+  <img alt="Modules" src="https://img.shields.io/badge/modules-80-orange">
+  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-8595-red">
+</p>
 
----
+> **仅供授权渗透测试与安全研究使用。** 未经目标系统所有者书面授权，不得对任何系统进行扫描或验证。
 
-## ✨ v14.3 亮点
+WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏洞检测、PoC 自动化验证、服务级检查、攻击链组装和报告生成整合在同一套工具中。扫描结论尽量附带可复现的请求、响应与证据，便于复核、修复和交付。
 
-| 能力 | 说明 |
-|---|---|
-| **只测中高危** | `--min-severity` 双管齐下：低于门槛的发现直接丢弃，上限低于门槛的模块整块不跑（`medium` 下省掉 info/版本/头策略/HPP 四类噪音）；GUI 有同名下拉 |
-| **报文可复现** | 每条漏洞自动附「请求行/头/body + 响应行/头/body」，终端一行摘要、Markdown/HTML 折叠展开、SARIF 带 `httpRequest`，默认脱敏 Cookie/Token |
-| **GUI 能导入** | 目标支持「粘贴多个 / 导入 txt / 导入 Burp 原始请求」，额外头与 Cookie 单列输入；多目标可开「并发扫描」（2–16 路，单目标仍按线程数爬取），结果合并后统一导出 |
-| **GUI 一屏看报文** | 双击结果：左「HTTP 请求」右「HTTP 响应」左右分栏同屏对照，可分别复制或一键复制完整详情 |
-| **GUI 选项可滚动** | 左侧选项区分组卡片 + 竖向滚动（鼠标滚轮/触控板），小屏也不再截断，开始/停止按钮固定在底部 |
-
----
-
-## ✨ v14.0 亮点
-
-| 能力 | 说明 |
-|---|---|
-| **图形界面（新增）** | `python main.py --gui` 启动 Tkinter 桌面端（Windows / Linux / macOS 同一份代码，不需要浏览器）；纯命令行模式完整保留 |
-| **自注册与自检** | 模块由 `core/registry.py` 统一发现，`--stats` 看模块数/规则数/登记遗漏；`--new-module NAME` 生成模块骨架 |
-| **分类常量化** | 79 个分类收归 `core/categories.py`，带别名归并与 OWASP Top 10 映射 |
-| **结果库与对比** | SQLite 入库（`--db`）、`--resume SCAN_ID` 续跑去重、`--diff SCAN_ID` 输出新增/已修复 |
-| **SARIF + 脱敏** | `--sarif out.sarif` 直接喂给 GitHub Code Scanning / DefectDojo；默认不脱敏，加 `--redact` 才抹掉 Authorization/Cookie/密码/令牌/PII |
-| **OOB 回连确认** | 自带 HTTP 信标（`--oob-listen 0.0.0.0:8888`）或接 interactsh（`--oob-server`），Log4Shell 从「已发送」变成「确认回连」 |
-| **双账号越权与 API 规范** | `--auth-a/--auth-b` 带两份凭据对比响应；Swagger/OpenAPI 解析后逐端点重放查未授权 |
-| **服务扩展** | Docker API 未授权 / K8s kubelet+apiserver / SSH·SMB 弱口令 / 凭据复用（5 个新模块） |
-| **平台能力** | 无头渲染 `--render`（Playwright 可选）、分布式 `--broker/--worker/--enqueue`（Redis 可选）、登录会话维持 `--login-url` |
-| **80 个模块** | 检测 + 利用一体，`--no-exploit` 一键退回纯检测 |
-
-### v13.0 已有能力
-
-| 能力 | 说明 |
-|---|---|
-| **服务级利用（新增 9 个模块）** | Redis 未授权写 Shell/SSH Key/Cron、MySQL 弱口令 + INTO OUTFILE、Tomcat Manager WAR 部署、ActiveMQ 文件写、Jolokia Logback/Agent、Nacos 认证绕过、Solr 模板注入 RCE、Elasticsearch 未授权、日志投毒 RCE |
-| **攻击链编排** | 11 条链路规则自动串联（SQLi→取数、LFI→投毒→RCE、上传→WebShell…），并在发现端口后自动 pivot 到服务级利用 |
-| **战利品仓库** | 跨模块共享凭据 / 令牌 / 读取的文件 / Shell / 端点，`--session-out` 导出 JSON，报告里单列一节 |
-| **73 个模块** | 检测 + 利用一体化，`--no-exploit` 一键退回纯检测 |
-| **原始请求导入** | `-r req.txt` 直接吃 Burp「Copy as raw」，自动还原目标/头/Cookie/body |
-| **更快** | `--parallel` 全模块并行（2.7×）；MySQL/Redis 先做端口预检；PoC 组合上限、端点上限均可配 |
-| **PoC 引擎** | nuclei 兼容子集，8,600+ 模板（1,700+ 高危 CVE），支持 raw 请求、DSL 匹配器、extractor、payload 模糊测试 |
-| **误报治理** | 软 404 相似度校准、弱匹配守卫、跨模块 tag 去重、证据脱敏 |
-| **跨平台** | Windows / Linux / macOS 一致，CI 在 3 平台 × 4 个 Python 版本上跑单元测试 + 冒烟扫描 |
-| **报告** | JSON / HTML / Markdown / CSV，风险评分 + 等级 + 攻击链 + 战利品 + 逐类修复建议 |
+当前版本：**v14.4.0**  
+作者：火柴（[huocai250](https://github.com/huocai250)）
 
 ---
 
-## 🚀 快速开始
+## 目录
+
+- [功能特性](#功能特性)
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [常用参数](#常用参数)
+- [模块概览](#模块概览)
+- [报告格式](#报告格式)
+- [GUI 与 Web UI](#gui-与-web-ui)
+- [PoC 模板](#poc-模板)
+- [配置与扩展](#配置与扩展)
+- [目录结构](#目录结构)
+- [开发与测试](#开发与测试)
+- [更新日志](#更新日志)
+- [免责声明](#免责声明)
+
+---
+
+## 功能特性
+
+| 能力 | 说明 |
+|---|---|
+| **80 个扫描模块** | 覆盖信息收集、指纹识别、配置与传输安全、信息泄露、注入、跨站、文件与路径、API、认证授权及常见服务风险；其中 31 个为被动模块 |
+| **8,595 个 PoC 模板** | 内置 29 个中文应急模板与 8,566 个 nuclei 兼容模板，支持按 ID、标签和严重等级筛选 |
+| **证据化结论** | 发现默认附带请求与响应报文、证据、置信度和修复建议，减少只有“疑似”结论的情况 |
+| **攻击链编排** | 11 条链路规则可将相关发现串联为完整路径，并支持发现服务后自动 pivot 到对应检查 |
+| **误报治理** | 软 404 校准、基线签名、弱匹配守卫、匿名对照、跨模块去重和同类发现聚合 |
+| **多种运行模式** | 命令行、Tkinter 图形界面、Flask Web UI、批量扫描、被动模式、纯检测模式和分布式队列 |
+| **会话与授权测试** | 支持 Cookie、自定义请求头、表单登录会话维持、双账号越权对比和 Burp 原始请求导入 |
+| **结果管理** | SQLite 结果库、历史扫描续跑、两次扫描差异对比（新增与已修复） |
+| **多格式报告** | JSON、HTML、Markdown、CSV、PDF、SARIF 2.1.0，支持报告标题与机构名定制 |
+| **可扩展** | YAML 签名模板、自定义 PoC、Python 插件、模块脚手架和配置文件 |
+
+### v14.4.0 更新重点
+
+- 全局共享 HTTP 连接池，提升并发扫描效率，同时保持 Cookie 会话隔离。
+- 新增零依赖 PDF 报告导出，支持中文内容与报告模板定制。
+- 新增 PoC 模板校验工具和增量更新机制，本地模板修正可在同步上游时保留。
+- GUI 代码拆分为主题、控件、视图与控制器，结构更清晰。
+- 修复 57 处模板问题，8,595 个模板通过 lint 校验（0 错误）。
+- 完成 20 项全面审查修复，包括被动模式、纯检测模式、作用域校验、批量异常隔离、未授权匿名对照和证据关联等。
+- PoC 索引改为分片加载，模板库加载更快。
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+
+---
+
+## 安装
+
+### 环境要求
+
+- Python **3.10 或更高版本**
+- Windows、Linux 或 macOS
+- 基础依赖：`requests`、`urllib3`、`PyYAML`
+
+### 从源码安装
 
 ```bash
 git clone https://github.com/huocai250/Webscanner.git
 cd Webscanner
-pip install -r requirements.txt
-pip install flask          # 仅 Web UI 需要
 
+python -m venv .venv
+# Windows PowerShell:
+# .venv\Scripts\Activate.ps1
+# Linux / macOS:
+source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 从 Release 安装
+
+在 [Releases](https://github.com/huocai250/Webscanner/releases) 下载对应版本的压缩包，解压后安装依赖：
+
+```bash
+pip install -r requirements.txt
+python main.py --version
+```
+
+### 可选依赖
+
+```bash
+# Web UI
+pip install flask
+
+# 无头浏览器渲染爬虫（--render）
+pip install playwright
+playwright install chromium
+
+# 开发与测试
+pip install pytest
+```
+
+验证安装：
+
+```bash
+python main.py --version
+python main.py --stats
+```
+
+`--stats` 会输出模块数、规则数、分类数、攻击链数量及模块登记完整性。
+
+---
+
+## 快速开始
+
+> 以下命令中的目标仅为占位示例。实际使用时，请替换为你已获得书面授权测试的目标。
+
+### 基础扫描
+
+```bash
 python main.py https://example.com -y
 ```
 
-最常见的几条：
+`-y` 表示跳过交互式授权确认，适合自动化环境；首次使用时建议不加该参数，确认授权范围后再继续。
+
+### 生成报告
 
 ```bash
-# 全量扫描（默认就带利用验证）
-python main.py https://example.com -y --html report.html
+# 同时生成 HTML、JSON 和 PDF 报告
+python main.py https://example.com -y \
+  --html report.html \
+  -o report.json \
+  --pdf report.pdf
+```
 
-# 快速模式：跳过端口/目录/暴露/子域名等重型模块
+### 常用扫描方式
+
+```bash
+# 快速模式：跳过端口、目录、子域名等重型模块
 python main.py https://example.com -y --fast
 
-# 只跑 PoC（内置应急集 + 指纹匹配）
-python main.py https://example.com -y --poc-only
+# 被动模式：只进行非侵入式检测
+python main.py https://example.com -y --passive
 
-# 纯检测口径（不发送任何利用请求）
+# 纯检测模式：关闭利用级验证
 python main.py https://example.com -y --no-exploit
 
-# 只留中高危：低价值模块整块不跑，低等级发现直接丢弃
+# 只保留高危及以上发现
 python main.py https://example.com -y --min-severity high
 
-# 要低危/信息类（默认 medium，low 才会连 INFO 一起收）
-python main.py https://example.com -y --min-severity low
+# 只运行 PoC 扫描
+python main.py https://example.com -y --poc-only
 
-# 批量目标
-python main.py -f targets.txt --concurrency 5 --html out.html
+# 批量扫描：targets.txt 每行一个目标
+python main.py -f targets.txt --concurrency 5 --html report.html
 
-# 导入 Burp 抓到的原始请求（自动还原目标/头/Cookie/body）
-python main.py -r req.txt --scheme https -y
+# 导入 Burp 原始请求
+python main.py -r request.txt --scheme https -y
 
-# 被动模块并行 + 导出战利品
-python main.py https://example.com -y --parallel --session-out loot.json
+# 带登录态扫描
+python main.py https://example.com -y --cookie "session=YOUR_SESSION"
 
-# 直接打服务（不经过 Web 入口）
-python main.py https://example.com --redis 10.0.0.5:6379 --redis-webroot /var/www/html
-python main.py https://example.com --mysql 10.0.0.6:3306 --mysql-webroot /var/www/html
+# 双账号越权对比
+python main.py https://example.com -y \
+  --auth-a "session=ACCOUNT_A" \
+  --auth-b "session=ACCOUNT_B"
 
-# 图形界面（Windows / Linux / macOS，不需要浏览器）
-python main.py --gui
-
-# 自检：模块数 / 规则数 / ORDER·DISPLAY 登记完整性
-python main.py --stats
-
-# 结果入库 + 下次续跑 / 对比新增与已修复
+# 结果入库，并与历史扫描对比
 python main.py https://example.com -y --db results.db
-python main.py https://example.com -y --resume <scan_id> --diff <scan_id>
-
-# SARIF（GitHub Code Scanning）+ OOB 信标
-python main.py https://example.com -y --sarif out.sarif --oob-listen 0.0.0.0:8888
-
-# 双账号越权 + 登录会话
-python main.py https://example.com -y --auth-a u1:p1 --auth-b u2:p2
-python main.py https://example.com -y --login-url https://example.com/login \
-  --login-data "user={user}&pass={pass}" --login-user admin --login-pass admin123
-
-# Web UI
-python main.py --web      # http://127.0.0.1:5000
+python main.py https://example.com -y --resume <SCAN_ID> --diff <SCAN_ID>
 ```
 
----
+### 限制扫描范围与速率
 
-## ⚡ 利用级能力（v13.0 核心）
-
-### 1. Web 层（v12.2 已有，v13 补齐证据落库）
-
-| 能力 | 模块 | 做了什么 | 报告里的证据形态 |
-|---|---|---|---|
-| **XXE 读文件** | `modules/xxe.py` | 外部实体读 `/etc/passwd`、`/etc/hosts`、`win.ini`、`system32\drivers\etc\hosts`；`php://filter` 取源码；OOB DTD 回连 | `/etc/passwd` 前几行 |
-| **SSRF 打云 / 内网** | `modules/ssrf.py` | AWS 实例元数据 + IAM 凭据、GCP、Azure、阿里云 `100.100.100.200`、腾讯云、`file://` 读文件；内网 10 个端口探测 + banner 识别；`gopher://` 打内网 Redis | `ami-id`、`/etc/passwd` 片段、`redis_version` |
-| **SQLi 取数** | `modules/sqli.py` | UNION 列数探测 → 标记定位回显列 → 取 `version()/database()/user()` → `information_schema` 枚举库表 | `version=5.7.44 db=testdb user=root@localhost`、表名列表 |
-| **JWT 爆破与伪造** | `modules/jwt_check.py` | 内置 40 条弱密钥 + `--jwt-wordlist`；破解后重签提权/延期 token，在「未认证返回 401/403」的端点重放；`alg=none` 无签名伪造 | `secret='secret'`、`/me 401 → 200` |
-| **命令执行** | `modules/lfi.py` | 标记包裹执行 `--exploit-cmd`（默认 `id`）抓真实回显；无回显时 `sleep` / `ping -n` 时延盲注 | `uid=0(root) gid=0(root)` |
-| **文件上传** | `modules/upload.py` | 8 种扩展名变体（`.php`/`.php.jpg`/`.phtml`/`.pHp`/`.php5`/`.php.`/`.jsp`/`.htaccess`）上传后回读，WebShell 可执行即确认 | 上传路径 + 执行回显标记 |
-| **日志投毒 RCE** | `modules/logpoison.py` | 向 UA / Referer / XFF 写 PHP 代码，再用 LFI 依次包含 apache/nginx/`/proc/self/environ`/xampp/iis 日志 | 日志内容 + 代码回显 |
-| **载荷生成** | `modules/payloads.py` | `--gen-payload java/php/python/dotnet/gopher-redis/gopher-cron`，生成反序列化链 / Redis 写 shell / 写 crontab | 直接打印载荷，不扫描 |
-
-### 2. 服务层（v13 新增）
-
-| 能力 | 模块 | 做了什么 | 报告里的证据形态 |
-|---|---|---|---|
-| **Redis 未授权** | `modules/redis_exploit.py` | 纯 Python RESP；`INFO` 取证 → `CONFIG SET dir/dbfilename` + `SET` + `SAVE` 写证明文件 → `--redis-webroot` 写 WebShell / `--redis-ssh-key` 写 `authorized_keys` / `--redis-cron` 写 crontab；**写完自动还原配置并删 key** | `redis_version:6.2.6`、`http://host/wvs_xxx.php?c=id` 回显 |
-| **MySQL 弱口令** | `modules/mysql_exploit.py` | 手写 MySQL 协议（`mysql_native_password` + `caching_sha2_password` fast/full auth），5×14 字典并行爆破；登录后取版本/当前用户/`LOAD_FILE` 读文件/`INTO OUTFILE` 写 Shell/枚举库表 | `version=5.7.44 current_user=root@localhost`、读到的 `/etc/passwd` |
-| **Tomcat Manager** | `modules/tomcat_exploit.py` | 9 组默认口令；成功即内存生成 WAR（含 JSP shell）→ `PUT /manager/text/deploy` 部署 → 回读执行 `id` | `uid=0(root)` + 部署路径 |
-| **ActiveMQ 文件写** | `modules/activemq_exploit.py` | `PUT /fileserver/x.jsp` → `MOVE` 把文件挪进 `admin/` → 访问执行 | shell URL + 回显 |
-| **Jolokia** | `modules/jolokia_exploit.py` | `/jolokia/list` MBean 枚举；`logback` `reloadByURL` 加载远程配置；`jvmtiAgentLoad` 加载 agent jar（`--jolokia-agent`） | MBean 列表 / 加载结果 |
-| **Nacos** | `modules/nacos_exploit.py` | `CVE-2021-29441`（`User-Agent: Nacos-Server` 绕过鉴权建用户）→ 登录拿 token → 批量导出配置中心的 `dataId` | `create user ok`、配置内容片段 |
-| **Solr 模板注入** | `modules/solr_exploit.py` | `CVE-2019-17558`：开 `params.resource.loader.enabled` → `s=${7*7}` 判定 → `ProcessBuilder` 执行命令 | `49`、命令回显 |
-| **Elasticsearch 未授权** | `modules/es_exploit.py` | `/_cat/indices` 列索引 → 抽样 `_search`（脱敏）→ `PUT /_wvs_*/_doc/1` 验证可写后删除 | 索引名列表、样例文档 |
-| **攻击链 pivot** | `core/chains.py` | 端口扫描发现 `6379/6380` 且没有 Redis 结论时，自动把该端口加进 Redis 模块再跑一轮 | 链条最后一环出现 `Redis 未授权` |
+授权测试时建议明确作用域并控制请求速率，避免影响目标业务：
 
 ```bash
-python main.py https://target -y                                   # 默认全开
-python main.py https://target -y --exploit-cmd "cat /etc/shadow"   # 换验证命令
-python main.py https://target -y --jwt-wordlist rockyou.txt        # 换 JWT 字典
-python main.py https://target -y --dump-limit 50                   # 多取几行表名
-python main.py https://target -y --upload-probe-only               # 只认表单不落地文件
-python main.py https://target --redis 10.0.0.5:6379 --redis-ssh-key ~/.ssh/id_rsa.pub
-python main.py https://target --mysql 10.0.0.6 --mysql-users root,admin --mysql-passwords 123456,root
-python main.py -h --gen-payload gopher-cron --gen-host 10.0.0.5    # 只生成载荷
+python main.py https://example.com -y \
+  --scope example.com \
+  --rate 20 \
+  --max-requests 5000 \
+  --threads 10
 ```
-
-关闭方式：`--no-exploit`（或配置 `exploit = false`）。OOB 类检测（Log4Shell / SSRF 回连）需要
-`--canary your.collaborator.net` 才能观测；占位域下仍会注入标记，但只报 INFO。
-
-### 3. 攻击链与战利品
-
-`core/chains.py` 有 11 条链路规则，命中即串成一条完整路径，报告里单独成节：
-
-```
-[CRITICAL] 上传 → WebShell → 命令执行
-  → 识别 multipart 上传表单
-  → 尝试 .php/.phtml/.php.jpg 等 8 种扩展名
-  → 读回上传路径命中标记 wvs49ok
-  → 以 ?c=id 执行系统命令
-  证据: 上传 WebShell 并执行成功（wvs.php）
-```
-
-`--session-out loot.json` 导出跨模块汇总的战利品：凭据、令牌、读取的文件、Shell、端点。
-终端与 HTML 报告里同样有「战利品」小节。
 
 ---
 
-## 🧩 模块总览（80 个）
+## 常用参数
 
-| 分组 | 模块 |
+完整参数说明：
+
+```bash
+python main.py -h
+```
+
+### 目标与运行模式
+
+| 参数 | 说明 |
 |---|---|
-| **信息收集与指纹** | 爬虫、信息收集、指纹识别（98 条规则）、版本漏洞提示、robots/sitemap/well-known 情报、WebSocket 端点发现、子域名枚举（含泛解析过滤）、子域名接管指纹 |
-| **配置与传输** | 安全头、安全头策略深度（Referrer/Permissions/COOP/CORP）、SSL/TLS、CSP 深度评估、Cookie 深度分析、配置错误、前端安全、HTTP 方法、动词篡改/WebDAV、Host 头注入、CORS、CORS 高级绕过、CSRF、OAuth/OIDC、会话固定、敏感页缓存 |
-| **信息泄露** | 敏感信息、全站 PII/密钥深扫、JS 密钥/端点、敏感路径暴露（747 条路径）、源码泄露、调试端点、反序列化指示、模板签名库、API 文档发现、CMS 专项 |
-| **注入与漏洞** | SQL 注入（报错/布尔/时间/UNION 取数）、NoSQL、LDAP、XPath、XSS/SSTI、DOM XSS 静态分析、SSI 注入、EL/OGNL 表达式注入、LFI/命令注入、PHP 包装器、路径穿越、XXE、SSRF、CRLF 注入、邮件头注入、CSV 公式注入、HPP、原型链污染、开放重定向、缓存投毒、缓存欺骗、Log4Shell、日志投毒、JWT、GraphQL（含深度/DoS 面） |
-| **主动扫描** | 端口扫描（66 端口，30 个高危 + 带内验证）、目录枚举、文件上传 |
-| **服务级利用（v13）** | Redis 未授权、MySQL 弱口令、Tomcat Manager、ActiveMQ 文件写、Jolokia、Nacos、Solr 模板注入、Elasticsearch 未授权 |
-| **v14 新增** | API 规范驱动测试（Swagger/OpenAPI）、双账号越权对比、Docker Engine 未授权、K8s（kubelet + apiserver）、SSH 弱口令、SMB 弱口令、凭据复用 |
-| **PoC 引擎** | nuclei 兼容子集 + 8,600 模板 + 软 404 弱匹配守卫 + raw 多请求 |
+| `<target>` | 目标 URL；裸域名会自动补全协议 |
+| `-f, --targets FILE` | 批量目标文件，每行一个目标 |
+| `--concurrency N` | 批量扫描并发目标数，默认 3 |
+| `-r, --input-request FILE` | 导入 Burp 原始 HTTP 请求 |
+| `--scheme {http,https}` | 配合原始请求导入指定协议 |
+| `--config FILE` | 从配置文件读取默认参数 |
+| `-y, --yes` | 跳过授权确认 |
+| `--gui` | 启动图形界面 |
+| `--web` | 启动 Web UI |
+| `--stats` | 输出模块与规则自检信息 |
+| `-V, --version` | 显示版本号 |
 
-> 重型模块（`exposure` / `ports` / `dirbust` / `subdomain`）请求量较大，用 `--fast`、
-> `--skip <模块>` 或 `--max-requests N` 控制开销。启动时会显示实际加载的规则总量（10000+）。
+### 网络、爬虫与作用域
+
+| 参数 | 说明 |
+|---|---|
+| `-t, --threads N` | 并发线程数，默认 10，上限 256 |
+| `--timeout SECONDS` | 请求超时，默认 10 秒 |
+| `--retries N` | 失败重试次数，默认 2 |
+| `--cookie COOKIE` | 指定 Cookie |
+| `--header K:V` | 自定义请求头，可多次使用 |
+| `--proxy URL` | 指定 HTTP/HTTPS 代理 |
+| `--verify-ssl` | 校验 TLS 证书 |
+| `--random-agent` | 每请求随机 User-Agent |
+| `--delay SECONDS` | 每请求延迟 |
+| `--jitter SECONDS` | 附加随机抖动 |
+| `--rate N` | 全局最大请求数/秒，0 表示不限 |
+| `--max-requests N` | 请求总预算上限，0 表示不限 |
+| `--no-crawl` | 禁用爬虫 |
+| `--max-urls N` | 最多爬取页面数，默认 100 |
+| `--max-depth N` | 爬取深度，默认 2 |
+| `--scope HOST` | 允许扫描的主机或 `host:port`，可多次使用 |
+| `--passive` | 被动模式，只做非侵入式检测 |
+
+### 模块与检测控制
+
+| 参数 | 说明 |
+|---|---|
+| `--fast` | 快速模式，跳过重型模块 |
+| `--skip MODULE` | 跳过指定模块，可多次使用 |
+| `--parallel` | 被动模块并行执行 |
+| `--parallel-workers N` | 并行模块数，默认 6 |
+| `--no-exploit` | 关闭利用级验证，保留纯检测 |
+| `--min-severity LEVEL` | 只保留指定等级及以上发现：`low`、`medium`、`high`、`critical`；默认 `medium` |
+| `--no-http-capture` | 不在发现中附带请求/响应报文 |
+| `--no-chains` | 关闭攻击链组装与 pivot |
+| `--canary DOMAIN` | 带外探测使用的可控域名 |
+| `--oob-listen ADDR` | 启动本地 OOB 信标监听 |
+| `--oob-server URL` | 使用 interactsh 兼容服务端 |
+
+### PoC 参数
+
+| 参数 | 说明 |
+|---|---|
+| `--poc-only` | 只运行 PoC 扫描 |
+| `--poc-all` | 执行全部 PoC 模板 |
+| `--poc ID\|TAG` | 只运行指定 PoC ID 或标签 |
+| `--poc-tags TAGS` | 按标签筛选，如 `cve,rce,panel` |
+| `--poc-severity LEVELS` | 按严重等级筛选，如 `critical,high` |
+| `--pocs DIR` | 追加自定义 PoC 模板目录，可多次使用 |
+| `--list-pocs` | 列出模板库清单 |
+| `--update-pocs` | 增量更新上游模板库并重建索引 |
+
+### 输出参数
+
+| 参数 | 说明 |
+|---|---|
+| `-o, --output FILE` | JSON 报告 |
+| `--html FILE` | HTML 报告 |
+| `--md FILE` | Markdown 报告 |
+| `--csv FILE` | CSV 报告 |
+| `--pdf FILE` | PDF 报告 |
+| `--sarif FILE` | SARIF 2.1.0 报告 |
+| `--report-title TITLE` | 自定义 HTML/PDF 报告标题 |
+| `--report-org ORG` | 自定义报告机构名 |
+| `--auto-report` | 未指定输出时自动保存 HTML |
+| `--session-out FILE` | 导出跨模块汇总的会话与证据数据 |
+| `--redact` | 对报告证据脱敏；默认不脱敏 |
+| `--log FILE` | 保存运行日志 |
+| `-q, --quiet` | 静默模式，仅输出漏洞与警告 |
+| `--no-color` | 关闭终端彩色输出 |
 
 ---
 
-## 🎯 PoC 自动化验证
+## 模块概览
 
-**引擎** `core/poc_engine.py`（nuclei 兼容子集）：
+工具当前包含 **80 个模块**和 **10,373 条规则/签名**。模块由注册表自动发现，可通过 `--stats` 查看登记状态，通过 `--skip` 跳过不需要的模块。
 
-- `http:` 模板：`method` / `path` / `paths` / `raw`（含列表）/ `headers` / `body`
-- 变量与 helper：`{{BaseURL}}`、`{{Hostname}}`、`{{randstr}}`、`{{base64()}}`、`{{hex_decode()}}`、`{{url_encode()}}` 等
-- DSL 匹配器（`contains()`、`len()`、`regex()`、`to_lower()` …，白名单求值，不执行任意代码）
-- extractor：`regex` / `word` / `kval` / `json`，`internal: true` 可跨请求传变量
-- payload 模糊测试：`batteringram` / `pitchfork` / `clusterbomb`，单模板上限 500 组合
-- `req-condition`、`stop-at-first-match`、cookie 复用控制、redirects 控制
-- 不支持的模板类型（`race`、`code`、`javascript`、`network` 等）显式统计跳过，不会静默当成「未检出」
-- 预构建索引 `pocs/index.json`（8,600+ 模板秒级加载），`tools/build_poc_index.py` 可重建
+| 分组 | 主要能力 |
+|---|---|
+| **信息收集与指纹** | 爬虫、站点信息、指纹识别、版本风险提示、robots/sitemap/well-known、WebSocket 端点、子域名枚举与接管检查 |
+| **配置与传输安全** | 安全响应头、CSP、Cookie、SSL/TLS、HTTP 方法、Host 头、CORS、CSRF、OAuth/OIDC、会话与缓存策略 |
+| **信息泄露** | 敏感路径、源码与调试端点、JS 密钥与接口、PII/密钥深扫、API 文档、CMS 专项、反序列化指示 |
+| **注入与应用漏洞** | SQL/NoSQL/LDAP/XPath 注入、XSS、DOM XSS、SSTI、SSI、表达式注入、LFI、路径穿越、XXE、SSRF、CRLF、原型链污染、开放重定向、缓存投毒与欺骗、GraphQL、JWT 等 |
+| **主动扫描** | 端口与服务识别、目录枚举、文件上传检查、模板签名匹配 |
+| **API 与授权** | Swagger/OpenAPI 端点解析、未授权访问检查、双账号越权对比 |
+| **服务级检查** | Redis、MySQL、Tomcat、ActiveMQ、Jolokia、Nacos、Solr、Elasticsearch、Docker、Kubernetes、SSH、SMB 与凭据复用 |
+| **PoC 引擎** | nuclei 兼容模板执行、DSL 匹配、信息提取、payload 组合、软 404 弱匹配守卫 |
+| **攻击链** | 将相关发现组装为完整路径，并在条件满足时自动扩展到关联服务检查 |
+
+> 重型模块请求量较大。目标规模较大或业务敏感时，建议使用 `--fast`、`--skip`、`--rate` 和 `--max-requests` 控制开销。
+
+---
+
+## 报告格式
+
+| 格式 | 参数 | 用途 |
+|---|---|---|
+| 终端 | 默认 | 按严重等级分组展示风险评分、发现和摘要 |
+| JSON | `-o report.json` | 程序化处理、二次分析与系统集成 |
+| HTML | `--html report.html` | 单文件可视化报告，适合交付与复核 |
+| Markdown | `--md report.md` | 文档归档、工单与知识库 |
+| CSV | `--csv report.csv` | 表格筛选与批量跟踪；使用 `utf-8-sig`，Excel 可直接打开 |
+| PDF | `--pdf report.pdf` | 正式交付；零额外依赖，支持中文 |
+| SARIF | `--sarif report.sarif` | GitHub Code Scanning、DefectDojo 等平台集成 |
+
+报告通常包含：
+
+- 目标、版本、耗时、请求数与风险评分；
+- 按严重等级聚合的发现；
+- 每条发现的分类、URL、证据、置信度和修复建议；
+- 请求与响应报文；
+- 攻击链与跨模块汇总信息。
+
+### 脱敏说明
+
+报告**默认不脱敏**，以便授权测试人员完整复现问题。需要对外交付或上传第三方平台时，请使用：
 
 ```bash
-python main.py https://example.com --poc-only
-python main.py https://example.com --poc-all --rate 20 --max-requests 5000
-python main.py https://example.com --poc-tags cve,rce --poc-severity critical,high
-python main.py https://example.com --poc wvs-log4shell-cve-2021-44228
-python main.py --list-pocs --poc-tags thinkphp
-python main.py https://example.com --pocs my_pocs
+python main.py https://example.com -y --html report.html --redact
 ```
 
-**模板库**：8,571 个来自 [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates)（MIT，见
-`pocs/nuclei/LICENSE.md`），已剔除口令爆破 / 用户枚举 / 令牌喷洒类；29 个中文应急模板
-（`pocs/builtin/`）覆盖 Log4Shell、Spring4Shell、Shiro、Struts2、ThinkPHP、Fastjson、WebLogic、
-Confluence、Actuator、Swagger、Nacos、Druid 等。
+`--redact` 会处理 Authorization、Cookie、密码、令牌等敏感证据。即使启用脱敏，交付前仍应人工检查报告内容。
 
 ---
 
-## 📄 模板签名引擎（加规则不用改代码）
+## GUI 与 Web UI
 
-`templates/` 下新增一个 YAML 就是一条规则：
+### 图形界面
+
+```bash
+python main.py --gui
+```
+
+GUI 基于 Tkinter，Windows、Linux 和 macOS 使用同一套代码，无需浏览器。主要功能包括：
+
+- 单目标与多目标输入，支持粘贴、导入 TXT 和导入 Burp 原始请求；
+- Cookie 与额外请求头配置；
+- 扫描强度、检测选项和 PoC 设置；
+- 多目标并发扫描（2–16 路）；
+- 结果与日志分区展示；
+- 双击结果查看左右分栏的 HTTP 请求与响应；
+- 导出 HTML、JSON、Markdown、CSV、PDF 等报告。
+
+### Web UI
+
+Web UI 需要先安装 Flask：
+
+```bash
+pip install flask
+python main.py --web
+```
+
+默认访问地址：<http://127.0.0.1:5000>
+
+可通过环境变量调整监听地址、端口和访问令牌：
+
+```bash
+WVS_HOST=0.0.0.0 WVS_PORT=8080 python main.py --web
+WVS_TOKEN=your-token python main.py --web
+```
+
+Web UI 支持实时进度、在线查看结果和扫描完成后的 HTML 报告。默认只监听本机地址；如需对外提供服务，请设置访问令牌并部署在可信网络中。
+
+---
+
+## PoC 模板
+
+### 模板库组成
+
+| 来源 | 数量 | 说明 |
+|---|---:|---|
+| 内置应急模板 | 29 | 覆盖常见中文应急与高频组件风险 |
+| nuclei 兼容模板 | 8,566 | 来自 nuclei-templates，已移除口令爆破、用户枚举和令牌喷洒类模板 |
+| **合计** | **8,595** | 全部可运行模板均已通过 lint 校验 |
+
+严重等级分布：Critical 1,709、High 2,122、Medium 2,160、Low 452、Info 2,152。
+
+另有 5 个非 HTTP 模板保存在 `pocs/unsupported/`，当前引擎不会执行，也不会计入可运行模板数。
+
+### 使用示例
+
+```bash
+# 默认：内置应急集 + 与指纹匹配的模板
+python main.py https://example.com -y
+
+# 只跑 PoC
+python main.py https://example.com -y --poc-only
+
+# 按标签和严重等级筛选
+python main.py https://example.com -y \
+  --poc-tags cve,rce \
+  --poc-severity critical,high
+
+# 指定单个模板
+python main.py https://example.com -y --poc <TEMPLATE_ID>
+
+# 查看模板清单
+python main.py --list-pocs --poc-tags thinkphp
+
+# 执行全部模板（请求量较大，建议同时限速）
+python main.py https://example.com -y --poc-all --rate 20 --max-requests 5000
+```
+
+### 模板维护
+
+```bash
+# 校验模板字段、匹配器与正则
+python tools/poc_lint.py
+
+# 增量同步上游模板并重建索引
+python main.py --update-pocs
+
+# 重建分片索引
+python tools/build_poc_index.py
+```
+
+增量更新支持本地补丁保留：本地对模板的修正会记录在 `pocs/local-patches.json` 中；上游变更时尝试三方合并，发生同位置冲突时会保留本地版本并报告冲突，避免静默覆盖。
+
+插件与模板开发说明见 [docs/plugin-dev.md](docs/plugin-dev.md)。
+
+---
+
+## 配置与扩展
+
+### 配置文件
+
+复制示例配置后按需修改：
+
+```bash
+cp scanner.cfg.example scanner.cfg
+python main.py https://example.com --config scanner.cfg
+```
+
+命令行参数优先级高于配置文件。配置文件可管理线程、超时、限速、爬虫、代理、作用域、PoC 筛选、被动模式、字典和插件目录等默认项。
+
+### YAML 签名模板
+
+`templates/` 下的 YAML 文件会被自动加载；也可通过 `--templates DIR` 追加目录：
 
 ```yaml
 id: git-config-exposure
@@ -252,124 +477,118 @@ requests:
         condition: or
 ```
 
-`--templates DIR` 追加目录。引擎只做「请求 + 声明式匹配」；`type: status` / `size` 这类弱匹配器
-在软 404 页面上会被自动忽略（避免「全站 200」的目标刷出一片假阳性）。
+### Python 插件
 
----
-
-## 🛠 CLI 参数
-
-| 分组 | 参数 |
-|---|---|
-| 目标 | `<target>`、`-f/--targets`、`--concurrency` |
-| 网络 | `-t/--threads`、`--timeout`、`--retries`、`--proxy`、`--verify-ssl`、`--random-agent`、`--cookie`、`--header` |
-| 频率 | `--delay`、`--jitter`、`--rate`、`--max-requests` |
-| 爬虫 | `--no-crawl`、`--max-urls`、`--max-depth` |
-| 作用域 | `--scope`、`--passive` |
-| 利用 | `--no-exploit`、`--exploit-cmd`、`--jwt-wordlist`、`--dump-limit`、`--upload-probe-only` |
-| 报告门槛 | `--min-severity {low,medium,high,critical}`（默认 `medium`）、`--no-http-capture`（不挂报文） |
-| 服务级利用 | `--redis`、`--redis-webroot`、`--redis-ssh-key`、`--redis-cron`、`--mysql`、`--mysql-users`、`--mysql-passwords`、`--mysql-webroot`、`--jolokia-agent` |
-| PoC | `--poc`、`--poc-tags`、`--poc-severity`、`--poc-all`、`--poc-only`、`--pocs`、`--list-pocs` |
-| 输出 | `-o/--output`、`--html`、`--md`、`--csv`、`--log`、`--auto-report`、`--session-out`、`-q`、`--no-color` |
-| 模块控制 | `--skip`、`--fast`、`--templates`、`--plugins`、`--wordlist`、`--subdomain-wordlist` |
-| 运行模式 | `-y/--yes`、`--config`、`--web`、`--gui`、`-V/--version`、`--parallel`、`--parallel-workers`、`--no-chains`、`-r/--input-request`、`--scheme` |
-| 规模上限 | `--max-combos`（0=不限）、`--max-endpoints`、`--max-requests`、`--webroot`（可重复） |
-| 图形/自检 | `--gui`、`--stats` |
-| 认证与会话 | `--auth-a`、`--auth-b`、`--login-url`、`--login-data`、`--login-user`、`--login-pass`、`--login-token-regex` |
-| 结果库 | `--db`、`--resume`、`--diff` |
-| 报告与隐私 | `--sarif`、`--redact`、`--no-redact` |
-| 平台能力 | `--render`、`--oob-server`、`--oob-listen`、`--broker`、`--worker`、`--enqueue` |
-| 扩展 | `--new-module NAME` |
-| 载荷生成 | `--gen-payload`、`--gen-cmd`、`--gen-chain`、`--gen-host`、`--gen-port` |
-
-完整说明 `python main.py -h`。
-
----
-
-## 📊 输出
-
-- **终端**：按严重级着色分组，带风险评分与等级（≥60 严重 / ≥30 高危 / ≥10 中危）
-- **JSON**：`-o out.json`，含 `meta`（版本、目标、耗时、请求数、评分）+ `findings`（每条带 `evidence`、`confidence`、`remediation`）
-- **HTML**：`--html report.html`，单文件、可直接发客户，含环形风险仪表与逐类修复建议
-- **Markdown / CSV**：`--md` / `--csv`（CSV 为 `utf-8-sig`，Excel 直接打开不乱码）
-- **SARIF 2.1.0**：`--sarif out.sarif`，每条结果带 `ruleId`、`level`、OWASP 标签与证据（默认脱敏）
-
-报告里的同类同证据项会先聚合再展开（`aggregated`）：30 个页面都缺 CSP 只得到一条「3 个地址」，而不是 30 条噪音。
-
-评分口径：`CRITICAL 25 / HIGH 12 / MEDIUM 4 / LOW 1 / INFO 0`，同类别封顶 30 分，
-「安全头缺失 / 信息泄露」这类配置项再打 0.25 折，避免一片低危把头号漏洞淹没。
-
----
-
-## 🖥 Web UI
+插件放在 `plugins/` 目录中，继承 `BaseScanner` 后即可被发现；也可指定外部插件目录：
 
 ```bash
-python main.py --web                     # http://127.0.0.1:5000
-WVS_HOST=0.0.0.0 WVS_PORT=8080 python main.py --web
-WVS_TOKEN=your-token python main.py --web   # 开启鉴权（X-Auth-Token 或 ?token=）
+python main.py https://example.com --plugins plugins
 ```
 
-SSE 实时进度、在线查看结果、扫描完成后生成 HTML 报告链接。默认只监听 `127.0.0.1`。
-
----
-
-## 🔌 扩展
+生成新模块脚手架：
 
 ```bash
-# 自定义模板 + 插件
-python main.py https://example.com --templates my_templates --plugins plugins
-
-# 配置文件集中管理
-cp scanner.cfg.example scanner.cfg
-python main.py https://example.com --config scanner.cfg
+python main.py --new-module my_check
 ```
 
-插件：`plugins/` 下放一个 `BaseScanner` 子类，`--plugins DIR` 热加载。
+开发规范、模块生命周期和模板格式见 [docs/plugin-dev.md](docs/plugin-dev.md)。
 
----
+### 分布式队列
 
-## 🧪 质量
+工具支持通过 Redis 队列分发批量任务：
 
 ```bash
-python -m pytest tests -q          # 88 passed
-python -m compileall -q core modules utils webui main.py
+# 投递目标
+python main.py --broker redis://127.0.0.1:6379/0 --enqueue targets.txt
+
+# 启动 worker
+python main.py --broker redis://127.0.0.1:6379/0 --worker
 ```
 
-CI（`.github/workflows/ci.yml`）：Ubuntu / macOS / Windows × Python 3.10 / 3.12 / 3.13 / 3.14，
-每个 job 跑 `compileall` + 单元测试 + 本地静态站点冒烟扫描（断言报告结构）。
+分布式部署前请确保队列服务仅在可信网络中开放，并对目标范围和请求速率进行统一控制。
 
 ---
 
-## 📁 目录结构
+## 目录结构
 
-```
-core/      引擎、配置、结果、PoC 引擎、模板引擎、评分、批量、插件加载、攻击链、战利品仓库、原始请求解析
-modules/   80 个模块（每个文件一个类，继承 BaseScanner，由 registry 自动发现）
-pocs/      8600+ PoC 模板 + index.json 预构建索引
-templates/ 内置 YAML 签名模板
-utils/     HTTP 解析、限速、报告渲染
-gui/       Tkinter 桌面界面（跨平台）
-webui/     Flask 界面（SSE）
-tests/     单元测试
-tools/     PoC 索引构建等工具
+```text
+Webscanner/
+├── core/                 # 扫描引擎、配置、结果、PoC/模板引擎、攻击链与插件加载
+├── modules/              # 80 个扫描模块
+├── pocs/                 # PoC 模板、索引、本地补丁记录与不支持模板
+│   ├── builtin/          # 内置应急模板
+│   ├── nuclei/           # nuclei 兼容模板
+│   ├── index/            # 分片索引
+│   └── unsupported/      # 当前引擎不支持的非 HTTP 模板
+├── templates/            # 内置 YAML 签名模板
+├── gui/                  # Tkinter 图形界面
+├── webui/                # Flask Web UI
+├── utils/                # HTTP、限速与报告渲染工具
+├── tools/                # 模板校验、增量更新与索引构建工具
+├── plugins/              # 示例与自定义插件
+├── docs/                 # 插件与模板开发文档
+├── tests/                # 单元测试
+├── main.py               # 命令行入口
+├── scanner.cfg.example   # 配置文件示例
+├── CHANGELOG.md          # 更新日志
+└── README.md
 ```
 
 ---
 
-## 📝 更新日志
+## 开发与测试
 
-完整历史见 [CHANGELOG.md](CHANGELOG.md)。近期：
+```bash
+# 单元测试
+python -m pytest tests -q
 
-- **v14.1.0** — `--parallel` 全模块并行、PoC `req-condition` 下标匹配、上传落点发现升级、Redis/MySQL 多 Web 根 + `general_log` 兜底、硬上限全部可配
-- **v14.0.0** — 图形界面（Tkinter）、模块自注册 + `--stats`、分类常量化与 OWASP 映射、结果库/`--resume`/`--diff`、SARIF + 证据脱敏、聚合报告、OOB 回连确认、Swagger 驱动与双账号越权、Docker/K8s/SSH/SMB/凭据复用、`--render`/`--broker`/`--new-module`，模块 80 个
-- **v13.0.0** — 新增 9 个服务级利用模块（Redis / MySQL / Tomcat / ActiveMQ / Jolokia / Nacos / Solr / ES / 日志投毒）、攻击链编排与 pivot、战利品仓库、原始请求导入、被动并行，全量扫描 159s → 14s
-- **v12.2.0** — 恢复利用级能力（XXE / SSRF / SQLi 取数 / JWT 爆破 / 命令执行 / 上传 / 载荷生成），修 5 个实测 bug
-- **v12.1.0** — 误报治理、评分标定、PoC 引擎导出与跨平台编码修复
-- **v12.0.1** — PoC 自动化验证引擎 + 8600+ 内置模板
+# 语法检查
+python -m compileall -q core modules utils gui webui main.py __main__.py
+
+# PoC 模板校验
+python tools/poc_lint.py --quiet
+
+# 模块与规则自检
+python main.py --stats
+```
+
+CI 在 Ubuntu 与 Windows 上覆盖 Python 3.10、3.12、3.13 和 3.14，执行语法检查、单元测试与本地冒烟扫描。
+
+提交代码前请确保：
+
+1. 新模块已正确登记并可通过 `--stats` 自检；
+2. 新模板可通过 `tools/poc_lint.py`；
+3. 行为变更已补充测试；
+4. 用户可见变更已更新 `CHANGELOG.md`。
 
 ---
 
-## ⚠️ 免责声明
+## 更新日志
 
-本工具仅供**授权**的安全测试与教育研究。使用者须确保已获得目标系统所有者的**书面授权**，
-并自行承担使用后果。任何未经授权的扫描或攻击均属违法，开发者不对滥用行为负责。
+完整版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+近期版本：
+
+- **v14.4.0** — 连接池优化、PDF 报告、模板校验与增量更新、GUI 拆分、57 处模板修复、20 项审查修复。
+- **v14.3.0** — GUI 布局重构、多目标并发、请求/响应双栏查看。
+- **v14.2.0** — 中高危聚焦、报文取证、GUI 目标与原始请求导入。
+- **v14.1.0** — 全模块并行优化与规模上限可配置。
+- **v14.0.0** — 图形界面、结果库、SARIF、OOB 回连、双账号越权与服务扩展。
+
+---
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。
+
+PoC 模板库包含来自 [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) 的模板，其许可证见 `pocs/nuclei/LICENSE.md`。
+
+---
+
+## 免责声明
+
+本工具仅供**授权渗透测试、安全研究与教育学习**使用。
+
+使用者必须在测试前取得目标系统所有者的明确书面授权，并严格遵守授权范围、测试时间、速率限制和数据处理要求。任何未经授权的扫描、入侵、数据访问或服务干扰均可能违反法律法规。
+
+使用者应自行承担使用本工具产生的全部后果。开发者不对任何滥用行为或由此造成的损失负责。
