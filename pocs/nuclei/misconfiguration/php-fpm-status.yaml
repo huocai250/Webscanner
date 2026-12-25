@@ -3,7 +3,7 @@ id: php-fpm-status
 info:
   name: PHP-FPM Status
   author: geeknik
-  severity: unknown
+  severity: low
   metadata:
     max-request: 1
   tags: config,misconfig,vuln

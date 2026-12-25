@@ -3,7 +3,7 @@ id: exposed-mcp-sse-server
 info:
   name: MCP SSE API Exposed - Detect
   author: domwhewell-sage
-  severity: unknown
+  severity: high
   description: |
     Detects exposed Model Context Protocol (MCP) servers through the SSE API. MCP servers often provide administrative access to AI tools, LLM systems, or other automation infrastructure. Exposed MCP interfaces can lead to unauthorized access, information disclosure, and potential system compromise. This template detects a SSE server event stream and returns the messages endpoint which can be used to POST JSON-RPC 2.0 requests.
   reference:

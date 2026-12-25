@@ -21,10 +21,12 @@ http:
 
     matchers-condition: and
     matchers:
-      - type: xpath
+      # 原 xpath: /html/head/title[contains(text(), 'Meduza Stealer')]
+      # 本引擎无 XPath 实现，改等价 regex（标题含 Meduza Stealer）
+      - type: regex
         part: body
-        xpath:
-          - "/html/head/title[contains(text(), 'Meduza Stealer')]"
+        regex:
+          - "<title[^>]*>[^<]*Meduza Stealer"
 
       - type: status
         status:

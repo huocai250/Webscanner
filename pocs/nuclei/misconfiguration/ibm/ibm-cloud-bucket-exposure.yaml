@@ -3,7 +3,7 @@ id: ibm-cloud-bucket-exposure
 info:
   name: IBM Cloud Object Storage - Bucket Exposure
   author: 0x_Akoko
-  severity: unknown
+  severity: medium
   description: |
     IBM Cloud Object Storage bucket is publicly accessible, potentially exposing sensitive files and data. Public bucket listing allows enumeration of stored objects.
   reference:

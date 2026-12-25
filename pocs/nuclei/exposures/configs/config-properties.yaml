@@ -27,7 +27,7 @@ http:
         part: body
         regex:
           - 'jdbc:[a-z:]+://[A-Za-z0-9\.\-_:;=/@?,&]+'
-          - '((?i)password|pwd|pass|secretkey)='
+          - '(?i)(password|pwd|pass|secretkey)='
         condition: or
 
       - type: word

@@ -3,7 +3,7 @@ id: servicenow-widget-misconfig
 info:
   name: ServiceNow Widget-Simple-List - Misconfiguration
   author: DhiyaneshDk
-  severity: unknown
+  severity: medium
   reference:
     - https://github.com/bsysop/servicenow
     - https://twitter.com/ConspiracyProof/status/1713270026046685272

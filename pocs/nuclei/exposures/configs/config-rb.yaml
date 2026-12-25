@@ -3,7 +3,7 @@ id: config-rb
 info:
   name: Ruby Configuration File - Detect
   author: DhiyaneshDK
-  severity: unknown
+  severity: medium
   description: Multiple Ruby configuration files were detected.
   metadata:
     verified: true

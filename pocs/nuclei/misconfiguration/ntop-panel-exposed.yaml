@@ -3,7 +3,7 @@ id: ntop-panel-exposed
 info:
   name: ntop Network Traffix Exposed
   author: tess
-  severity: unknown
+  severity: low
   classification:
     cpe: cpe:2.3:a:ntop:ntopng:*:*:*:*:*:*:*:*
   metadata:

@@ -3,7 +3,7 @@ id: setup-github-enterprise
 info:
   name: Setup GitHub Enterprise - Detect
   author: tess
-  severity: unknown
+  severity: high
   classification:
     cpe: cpe:2.3:a:github:enterprise_server:*:*:*:*:*:*:*:*
   metadata:

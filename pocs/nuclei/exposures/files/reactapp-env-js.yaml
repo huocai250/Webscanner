@@ -3,7 +3,7 @@ id: reactapp-env-js
 info:
   name: React App Environment Js
   author: random-robbie,rinolock
-  severity: unknown
+  severity: low
   metadata:
     verified: true
     max-request: 4

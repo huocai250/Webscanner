@@ -3,7 +3,7 @@ id: label-studio-signup
 info:
   name: Label Studio - Sign-up Detect
   author: DhiyaneshDK
-  severity: unknown
+  severity: low
   description: |
     Detects the presence of the Label Studio sign-up.
   classification:

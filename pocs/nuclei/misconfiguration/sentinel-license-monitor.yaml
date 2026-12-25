@@ -3,7 +3,7 @@ id: sentinel-license-monitor
 info:
   name: Sentinel License Monitor - Detect
   author: DhiyaneshDk
-  severity: unknown
+  severity: info
   classification:
     cpe: cpe:2.3:a:trioniclabs:sentinel:*:*:*:*:*:*:*:*
   metadata:

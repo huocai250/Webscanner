@@ -3,7 +3,7 @@ id: shoppable-token
 info:
   name: Shoppable Service Auth Token
   author: philippedelteil
-  severity: unknown
+  severity: medium
   reference:
     - https://ask.shoppable.com/knowledge/quick-start-api-guide
   metadata:

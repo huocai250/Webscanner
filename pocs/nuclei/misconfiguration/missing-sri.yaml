@@ -22,27 +22,23 @@ http:
     redirects: true
     max-redirects: 5
 
+    # 原为 xpath matcher/extractor（外部 script/link 缺有效 SRI integrity）；
+    # 本引擎无 XPath 实现，改等价 regex：负向前瞻排除带 sha256/384/512 integrity 的标签
     matchers:
-      - type: xpath
+      - type: regex
         part: body
-        xpath:
-          - "//script[contains(@src,'//') and not(matches(translate(@integrity,'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=','abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-'))]"
-          - "//script[contains(@src, '//') and (not(@integrity) or not(matches(translate(@integrity, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=', 'abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-')))]"
-          - "//link[@rel='stylesheet' and contains(@href, '//') and (not(@integrity) or not(matches(translate(@integrity, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=', 'abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-')))]"
+        case-insensitive: true
+        condition: or
+        regex:
+          - "<script(?![^>]*integrity=[\"']sha(256|384|512)-)[^>]+src=[\"'][^\"']*//"
+          - "<link(?![^>]*integrity=[\"']sha(256|384|512)-)[^>]*rel=[\"']stylesheet[\"'][^>]*href=[\"'][^\"']*//"
+          - "<link(?![^>]*integrity=[\"']sha(256|384|512)-)[^>]*href=[\"'][^\"']*//[^>]*rel=[\"']stylesheet[\"']"
 
     extractors:
-      - type: xpath
-        attribute: src
-        xpath:
-          - "//script[contains(@src,'//') and not(matches(translate(@integrity,'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=','abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-'))]"
-
-      - type: xpath
-        attribute: src
-        xpath:
-          - "//script[contains(@src, '//') and (not(@integrity) or not(matches(translate(@integrity, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=', 'abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-')))]"
-
-      - type: xpath
-        attribute: href
-        xpath:
-          - "//link[@rel='stylesheet' and contains(@href, '//') and (not(@integrity) or not(matches(translate(@integrity, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ+/-=', 'abcdefghijklmnopqrstuvwxyz+/-='), '^sha(256|384|512)-')))]"
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "(?i)<script(?![^>]*integrity=[\"']sha(?:256|384|512)-)[^>]+src=[\"']([^\"']*//[^\"']*)[\"']"
+          - "(?i)<link(?![^>]*integrity=[\"']sha(?:256|384|512)-)[^>]+href=[\"']([^\"']*//[^\"']*)[\"']"
 # digest: 490a00463044021f63e08858895b3515d836088cf04f75785353b95b09030504685489a941f701022100e90cf38982c35a031c20ce5fb862cc944b09f82cd78c7f69d82504661c37326b:922c64590222798bb761d5b6d8e72950

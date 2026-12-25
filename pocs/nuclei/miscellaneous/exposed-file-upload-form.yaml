@@ -24,7 +24,7 @@ http:
       - type: regex
         regex:
           - <form.*?method=("|')?post("|')?.*?>
-          - <form.*?(?i)(?-i)enctype=("|')?multipart\/form-data("|')?.*?>
+          - <form.*?enctype=("|')?multipart\/form-data("|')?.*?>
           - <input.*?type=("|')?file("|')?.*?>
         condition: or
 

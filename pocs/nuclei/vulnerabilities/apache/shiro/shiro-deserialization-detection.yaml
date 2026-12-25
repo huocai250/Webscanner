@@ -3,7 +3,7 @@ id: shiro-deserialization-detection
 info:
   name: Shiro <= 1.2.4 Deserialization Detection
   author: hotpot,j4vaovo
-  severity: unknown
+  severity: high
   description: |
     This template is designed to detect the Shiro framework's default key vulnerabilities. It leverages 51 built-in Shiro keys to probe for potential vulnerabilities.
   reference:

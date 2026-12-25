@@ -3,7 +3,7 @@ id: cloudflare-transform-via-url-injection
 info:
   name: Cloudflare Transform via URL - Image Injection
   author: j3ssie
-  severity: unknown
+  severity: low
   description: |
     Transform via URL feature in Cloudflare allow attackers to show arbitrary images to the visitor of a crafted URL on the website. This can be used to perform various attacks such as phishing, defacement, etc.
   remediation: Disable Images → Transformations → “Resize from any origin” setting in Cloudflare console.

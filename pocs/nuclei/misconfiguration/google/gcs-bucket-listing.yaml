@@ -3,7 +3,7 @@ id: gcs-bucket-listing
 info:
   name: Google Cloud Storage - Public Bucket Listing
   author: 0x_Akoko
-  severity: unknown
+  severity: medium
   description: |
     Detected Google Cloud Storage bucket was publicly accessible and allows listing of objects, potentially exposing sensitive files.
   reference:

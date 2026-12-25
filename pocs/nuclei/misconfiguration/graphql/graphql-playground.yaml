@@ -3,7 +3,7 @@ id: graphql-playground
 info:
   name: GraphQL Playground
   author: DhiyaneshDk
-  severity: unknown
+  severity: low
   reference:
     - https://github.com/graphql/graphql-playground
   classification:

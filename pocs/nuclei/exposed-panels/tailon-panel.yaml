@@ -3,7 +3,7 @@ id: tailon-panel
 info:
   name: Tailon Panel - Detect
   author: ritikchaddha
-  severity: unknown
+  severity: info
   reference:
     - https://github.com/gvalkov/tailon
   metadata:

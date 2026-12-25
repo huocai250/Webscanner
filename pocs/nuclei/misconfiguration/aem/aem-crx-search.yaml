@@ -3,7 +3,7 @@ id: aem-crx-search
 info:
   name: Adobe AEM CRX Search Exposed
   author: dhiyaneshDk
-  severity: unknown
+  severity: medium
   reference:
     - https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/aem2.txt
   classification:

@@ -3,7 +3,7 @@ id: aem-custom-script
 info:
   name: Adobe AEM Custom Scripts Exposure
   author: DhiyaneshDK
-  severity: unknown
+  severity: medium
   reference:
     - https://www.slideshare.net/0ang3el/hacking-aem-sites
   classification:

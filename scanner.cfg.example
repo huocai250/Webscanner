@@ -50,7 +50,7 @@ skip = subdomain
 # v14
 # db_path     = results.db
 # sarif_out   =
-# redact      = true
+# redact      = true   # 默认不脱敏，设 true 才抹 Authorization/Cookie 等
 # oob_server  =
 # oob_listen  = 0.0.0.0:8888
 # render      = false

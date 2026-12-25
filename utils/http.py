@@ -119,11 +119,40 @@ def strip_query(url: str) -> str:
     return urlunparse((p.scheme, p.netloc, p.path, "", "", ""))
 
 
+class Raw(str):
+    """已预编码的参数值：上 wire 时原样发送，不再做一次 urlencode。
+
+    编码分层约定：payload 里写 ``%0d%0a`` / ``%2f`` 表示「wire 上
+    就要出现这串百分号编码」（服务端解码一次得到 CRLF/斜杠）。
+    若再走普通 urlencode，% 会变成 %25，服务端解码一次只得到字面
+    ``%0d%0a``，payload 失效（双重编码变体 ``%252f`` 同理会被
+    误升成三重）。需要预编码的 payload 用 Raw(...) 标记；普通值
+    照常编码。Raw 仍是 str，证据/日志里打印与原文一致。
+    """
+
+
+def encode_params(params: dict) -> str:
+    """把参数 dict 编码成 query/form 串（Raw 值原样，其余 urlencode）。"""
+    pairs = []
+    for key, value in (params or {}).items():
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for item in values:
+            if isinstance(item, Raw):
+                pairs.append(f"{urlencode({key: ''})[:-1]}={item}")
+            else:
+                pairs.append(urlencode({key: item}))
+    return "&".join(pairs)
+
+
+# POST 表单体与 query 串同为 application/x-www-form-urlencoded 编码
+encode_form = encode_params
+
+
 def build_url(base: str, params: dict) -> str:
-    """将参数编码回 URL（覆盖原有查询串）。"""
+    """将参数编码回 URL（覆盖原有查询串；Raw 值不二次编码）。"""
     p = urlparse(base)
     return urlunparse((p.scheme, p.netloc, p.path, p.params,
-                       urlencode(params, doseq=True), ""))
+                       encode_params(params), ""))
 
 
 def parse_cookies(cookie_str: str) -> dict:

@@ -3,7 +3,7 @@ id: generic-tokens
 info:
   name: Generic Tokens
   author: nadino,geeknik
-  severity: unknown
+  severity: low
   metadata:
     max-request: 1
   tags: exposure,token,generic,vuln

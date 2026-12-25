@@ -3,7 +3,7 @@ id: cdn-cache-poisoning
 info:
   name: Misconfigured CDN Cache Poisoning via X-Amz-Server-Side-Encryption Header
   author: 0xcharan
-  severity: unknown
+  severity: medium
   description: |
     When the X-Amz-Server-Side-Encryption header is sent with user controlled value, it can lead to a misconfigured CDN cache response with a 400 status code, making the page inaccessible.
   reference:
