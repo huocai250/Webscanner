@@ -387,7 +387,16 @@ def load_poc_dirs(dirs, index_file=None, use_index=True):
         try:
             with open(index_file, encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict):
+            if isinstance(data, dict) and data.get("parts"):
+                # 分片索引：清单 + index/part-*.json
+                base = os.path.dirname(os.path.abspath(index_file))
+                merged = []
+                for part in data["parts"]:
+                    with open(os.path.join(base, part),
+                              encoding="utf-8") as pf:
+                        merged.extend(json.load(pf))
+                data = merged
+            elif isinstance(data, dict):
                 data = data.get("templates", [])
             for tpl in data:
                 if isinstance(tpl, dict) and tpl.get("id"):

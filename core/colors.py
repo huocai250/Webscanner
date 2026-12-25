@@ -209,7 +209,7 @@ def _banner_stats() -> str:
         with open(os.path.join(root, "pocs", "index.json"), "r",
                   encoding="utf-8") as fh:
             data = json.load(fh)
-        pocs = len(data.get("templates") or data or [])
+        pocs = data.get("count") or len(data.get("templates") or data or [])
     except Exception:                             # noqa: BLE001
         pocs = 0
     if mods and pocs:

@@ -173,8 +173,9 @@ def checks_total(cfg=None) -> int:
             with open(INDEX_FILE, encoding="utf-8") as f:
                 data = _json.load(f)
             if isinstance(data, dict):
-                data = data.get("templates", [])
-            n += len(data)
+                n += data.get("count") or len(data.get("templates", []))
+            else:
+                n += len(data)
         for d in (BUILTIN_DIR, CUSTOM_DIR):
             if os.path.isdir(d):
                 from core.poc_engine import load_poc_dirs
