@@ -56,4 +56,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          gh release create "${{ steps.pack.outputs.tag }}" --title "webscanner_v${{ steps.pack.outputs.ver }}" --notes-file release-notes.md "${{ steps.pack.outputs.zip }}"
+          if gh release view "${{ steps.pack.outputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ steps.pack.outputs.tag }}" "${{ steps.pack.outputs.zip }}" --clobber
+          else
+            gh release create "${{ steps.pack.outputs.tag }}" --title "webscanner_v${{ steps.pack.outputs.ver }}" --notes-file release-notes.md "${{ steps.pack.outputs.zip }}"
+          fi
