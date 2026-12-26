@@ -1,0 +1,59 @@
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的 tag，如 v14.6.0"
+        required: true
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "requests>=2.31.0" "urllib3>=2.0.0" "PyYAML>=6.0" pytest
+      - name: 单元测试
+        run: python -m pytest tests -q
+      - name: 打包
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          SHORT="$(echo "$VER" | cut -d. -f1,2)"
+          ZIP="webscanner_v${SHORT}.zip"
+          mkdir -p /tmp/pkg
+          rsync -a --exclude .git --exclude __pycache__ --exclude '*.pyc' --exclude .pytest_cache ./ /tmp/pkg/Webscanner/
+          (cd /tmp/pkg && zip -qr "$GITHUB_WORKSPACE/$ZIP" Webscanner)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+      - name: 提取 CHANGELOG
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib, re
+          ver = "${{ steps.pack.outputs.ver }}"
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^##\s*\[?v?{re.escape(ver)}\]?.*?$(.*?)(?=^##\s|\Z)", text, re.M | re.S)
+          notes = (m.group(1).strip() if m else f"webscanner_v{ver}")
+          pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          gh release create "${{ steps.pack.outputs.tag }}" --title "webscanner_v${{ steps.pack.outputs.ver }}" --notes-file release-notes.md "${{ steps.pack.outputs.zip }}"
