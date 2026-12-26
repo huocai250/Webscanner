@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webvulnscanner"
-version = "14.5.0"
+version = "14.6.0"
 description = "全功能 Web 漏洞扫描工具 + 自动化 PoC 验证（仅供授权渗透测试与安全研究使用）"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,3 +26,12 @@ Homepage = "https://github.com/huocai250"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[project.scripts]
+webscanner = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["core*", "modules*", "utils*", "webui*", "gui*"]

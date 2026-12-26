@@ -28,6 +28,7 @@ from modules.methods        import MethodScanner
 from modules.verbtamper     import VerbTamperingScanner
 from modules.graphql        import GraphQLScanner
 from modules.graphql_deep   import GraphQLDeepScanner, JWTAdvancedScanner
+from modules.graphql_jwt    import GraphQLJWTScanner, JWTStaticScanner
 from modules.hostheader     import HostHeaderScanner
 from modules.jwt_check      import JWTScanner
 from modules.cms            import CMSScanner
@@ -91,7 +92,8 @@ __all__ = [
     "WebSocketScanner", "SourceDisclosureScanner", "DebugEndpointScanner",
     "DeserializationScanner", "SessionScanner", "SensitiveCacheScanner",
     "MethodScanner", "VerbTamperingScanner", "GraphQLScanner", "GraphQLDeepScanner",
-    "JWTAdvancedScanner", "HostHeaderScanner", "JWTScanner", "CMSScanner",
+    "JWTAdvancedScanner", "GraphQLJWTScanner", "JWTStaticScanner",
+    "HostHeaderScanner", "JWTScanner", "CMSScanner",
     "CORSScanner", "CORSAdvancedScanner", "CSRFScanner", "HTTPParamPollutionScanner",
     "OpenRedirectScanner", "CRLFScanner", "HeaderInjectionScanner",
     "CSVFormulaScanner", "CachePoisonScanner", "CacheDeceptionScanner",

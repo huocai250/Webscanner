@@ -169,6 +169,10 @@ class ScanConfig:
     poc_all: bool = False                          # 全库扫描（默认仅指纹匹配+内置集）
     poc_only: bool = False                         # 只运行 PoC 模块
     list_pocs: bool = False                        # 仅列出 PoC 库清单
+    # 优化项 2：模板按指纹预筛选（core/poc_prefilter.py），默认关，
+    # 开启后指纹命中优先、通用保留、明确不匹配的按 mode 处理
+    poc_prefilter: bool = False                    # 是否启用指纹预筛选
+    poc_prefilter_mode: str = "strict"             # strict/prioritize
 
     # 输出
     json_out: str | None = None

@@ -44,15 +44,27 @@ class Job:
             return 0
         return min(100, int(100 * (self.progress.get("done") or 0) / total))
 
-    def snapshot(self, position=None) -> dict:
+    def snapshot(self, position=None, now=None) -> dict:
+        now = time.time() if now is None else now
+        # 可视化用耗时：排队等待（queued 时持续增长，开始后定格）、
+        # 运行耗时（running 时持续增长，结束后定格）。旧字段不变。
+        wait_end = self.started_at or self.finished_at or now
+        run = None
+        if self.started_at is not None:
+            run = round(max(0.0, (self.finished_at or now)
+                            - self.started_at), 1)
         return {
             "id": self.id, "status": self.status,
             "target": self.payload.get("target", ""),
             "position": position,       # 排队序号（1 起）；非排队为 None
+            "ahead": (position - 1) if (self.status == "queued"
+                                        and position) else 0,
             "progress": dict(self.progress), "percent": self.percent(),
             "error": self.error,
             "queued_at": self.queued_at, "started_at": self.started_at,
             "finished_at": self.finished_at,
+            "wait_seconds": round(max(0.0, wait_end - self.queued_at), 1),
+            "run_seconds": run,
         }
 
 

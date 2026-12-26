@@ -24,12 +24,15 @@ class GraphQLScanner(BaseScanner):
             r = self.post(url, json=INTROSPECTION_QUERY)
             if r is None:
                 continue
-            body = (r.text or "")[:2000]
-            if "__schema" in body and ("queryType" in body or '"data"' in body):
+            body = (r.text or "")[:20000]
+            # 结构化判定（优化项 9）：错误响应里出现 "__schema" 字样
+            # 不算内省开启，避免子串误报；tag 与 graphqljwt 对齐去重
+            from modules.graphql_jwt import detect_introspection
+            if detect_introspection(body):
                 log("VULN", f"GraphQL introspection 开放: {ep}")
                 self.add("GraphQL", "MEDIUM",
                          f"GraphQL introspection 对外开放: {ep}，可能暴露完整 API 结构",
-                         url=url)
+                         url=url, tag=f"graphql-introspection:{url}")
                 return
             if '"errors"' in body and "graphql" in body.lower():
                 # 端点存在但 introspection 可能被禁

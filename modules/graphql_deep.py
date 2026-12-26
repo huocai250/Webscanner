@@ -35,11 +35,15 @@ class GraphQLDeepScanner(BaseScanner):
 
     def _suggestions(self, ep):
         # 字段拼写建议会泄露 schema，即使 introspection 关闭
+        from modules.graphql_jwt import detect_field_suggestions
         r = self.post(ep, json={"query": "{ __schemaa }"})
-        if r is not None and re.search(r'Did you mean ["\']?__schema', r.text or "", re.I):
+        suggestions = detect_field_suggestions(r.text or "") if r else []
+        if suggestions:
             self.add("GraphQL", "MEDIUM",
                      "GraphQL 开启了字段建议（Did you mean），即使关闭 introspection 也会泄露 schema",
-                     evidence=ep, url=ep, confidence="疑似")
+                     evidence=f"建议字段: {', '.join(suggestions)} @ {ep}",
+                     url=ep, confidence="确认",
+                     tag=f"graphql-suggestions:{ep}")
             log("VULN", "[GraphQL] 字段建议泄露 schema")
 
     def _get_query(self, ep):
@@ -51,11 +55,13 @@ class GraphQLDeepScanner(BaseScanner):
                      evidence=ep, url=ep, confidence="疑似")
 
     def _batching(self, ep):
+        from modules.graphql_jwt import detect_batching
         r = self.post(ep, json=[{"query": "{__typename}"}, {"query": "{__typename}"}])
-        if r is not None and (r.text or "").count("__typename") >= 2:
+        if r is not None and detect_batching(r.text or ""):
             self.add("GraphQL", "LOW",
                      "GraphQL 支持查询批处理（array），可被用于放大暴力破解",
-                     evidence=ep, url=ep, confidence="疑似")
+                     evidence=ep, url=ep, confidence="确认",
+                     tag=f"graphql-batching:{ep}")
 
     def _dos_surface(self, ep):
         # 别名放大：同一字段用多个别名重复请求，若被接受说明缺少查询成本限制

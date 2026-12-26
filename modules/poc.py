@@ -218,7 +218,25 @@ class PoCScanner(BaseScanner):
                     out.append(t)
             else:
                 out.append(t)
+        # 优化项 2：模板按指纹预筛选（可选开关，默认关、行为不变）。
+        # 显式指定 poc_ids 时用户点名要跑，只排序不跳过。
+        if getattr(cfg, "poc_prefilter", False):
+            out = self._apply_prefilter(out, force_prioritize=bool(ids))
         return out
+
+    def _apply_prefilter(self, templates, force_prioritize=False):
+        from core.poc_prefilter import prefilter_templates
+        cfg = self.config
+        mode = str(getattr(cfg, "poc_prefilter_mode", "strict") or "strict")
+        if force_prioritize or mode not in ("strict", "prioritize"):
+            mode = "prioritize"
+        result = prefilter_templates(
+            templates, list(getattr(self.ctx, "fingerprints", []) or []),
+            mode=mode)
+        stats = result.stats
+        log("INFO", f"PoC 指纹预筛选（{mode}）：保留 {stats['kept']} / "
+                    f"跳过 {stats['skipped']}（指纹命中优先、通用保留）")
+        return result.kept
 
 
 def list_pocs(extra_dirs=None, tag=None, quiet=False):

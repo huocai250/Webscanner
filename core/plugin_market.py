@@ -14,8 +14,15 @@
       3) 体积上限 MAX_PLUGIN_BYTES；
       4) 静态校验：能被 ast 解析、定义了继承 BaseScanner 的类且带 name
          属性、且不含明显危险构造（eval/exec/compile/__import__、
-         subprocess、os.system/popen、socket 直连等）。这只是安装期
-         筛查，不是沙箱——插件最终仍是本地代码，只装你信任的来源。
+         subprocess、os.system/popen、socket 直连、open 写模式等），
+         并追踪别名绕过（import os as o / from os import system /
+         f=eval / getattr(os,"system") / __subclasses__ 链）。
+         审查不过拒绝安装且不落盘。这只是安装期筛查，不是沙箱——
+         插件最终仍是本地代码，只装你信任的来源。
+  - 统一 API：PluginMarket(index_source, plugins_dir) 门面类
+    （refresh/list/search/install/update/uninstall/installed/verify），
+    函数式 API 同样可用；版本比较 compare_versions 含预发布语义
+    （1.0.0-beta < 1.0.0）。
   - 安装只是把 .py 放进 plugins 目录并在 .market.json 记账，
     不会自动执行；真正加载仍走 --plugins 的显式开关。
   - 更新：只允许装更高版本（force=True 可覆盖同版本重装）；
@@ -63,10 +70,47 @@ def parse_version(v) -> tuple:
     return tuple(parts) or (0,)
 
 
+_PRERELEASE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1,
+                    "rc": 2, "pre": 2, "preview": 2, "dev": -1}
+
+
+def _version_key(v):
+    """版本排序键：核心数字段 + 预发布段（1.0.0-beta < 1.0.0 < 1.0.1）。
+
+    'v1.2' / '1.2.3-rc.1' / '1.2.3+build5' 均可解析，build 段忽略。
+    """
+    text = str(v or "0").strip().lstrip("vV").split("+", 1)[0]
+    core, _, pre = text.partition("-")
+    nums = []
+    for seg in core.split("."):
+        digits = ""
+        for ch in seg:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        nums.append(int(digits) if digits else 0)
+        if digits != seg:                    # '3rc1' 这类粘连写法
+            pre = pre or seg[len(digits):]
+            break
+    while len(nums) < 3:
+        nums.append(0)
+    if not pre:
+        return (tuple(nums), 1, (0, 0))      # 正式版高于一切预发布
+    m = re.match(r"([A-Za-z]+)\.?(\d*)", pre)
+    rank = _PRERELEASE_RANK.get(m.group(1).lower(), 1) if m else 1
+    num = int(m.group(2)) if m and m.group(2) else 0
+    return (tuple(nums), 0, (rank, num))
+
+
+def compare_versions(a, b) -> int:
+    """版本比较：a<b 返回 -1，相等 0，a>b 返回 1（含预发布语义）。"""
+    ka, kb = _version_key(a), _version_key(b)
+    return (ka > kb) - (ka < kb)
+
+
 def version_gt(a, b) -> bool:
-    pa, pb = parse_version(a), parse_version(b)
-    n = max(len(pa), len(pb))
-    return pa + (0,) * (n - len(pa)) > pb + (0,) * (n - len(pb))
+    return compare_versions(a, b) > 0
 
 
 # ---------------------------------------------------------------- 索引
@@ -152,17 +196,62 @@ def load_index(source: str, fetcher=None) -> list:
 
 
 # ---------------------------------------------------------------- 静态校验
-_BANNED_CALLS = {"eval", "exec", "compile", "__import__", "input"}
-_BANNED_ATTRS = {("os", "system"), ("os", "popen"), ("os", "execv"),
-                 ("os", "execve"), ("os", "spawnl"), ("os", "spawnv"),
-                 ("shutil", "rmtree"), ("subprocess", "run"),
-                 ("subprocess", "Popen"), ("subprocess", "call"),
-                 ("subprocess", "check_output"), ("socket", "socket")}
-_BANNED_IMPORTS = {"subprocess", "ctypes", "pty"}
+_BANNED_CALLS = {"eval", "exec", "compile", "__import__", "input",
+                 "globals", "locals", "vars", "breakpoint"}
+_BANNED_ATTRS = {
+    ("os", a) for a in (
+        "system", "popen", "execv", "execve", "execl", "execle", "execlp",
+        "execlpe", "execvp", "execvpe", "spawnl", "spawnv", "spawnle",
+        "spawnve", "spawnlp", "spawnvp", "spawnlpe", "spawnvpe",
+        "posix_spawn", "posix_spawnp", "fork", "forkpty", "kill", "killpg",
+        "remove", "unlink", "rmdir", "removedirs", "rename", "renames",
+        "replace", "truncate", "open", "chmod", "chown", "lchmod",
+        "symlink", "link", "mknod", "mkfifo", "chroot", "setuid", "setgid",
+    )
+} | {
+    ("shutil", "rmtree"), ("shutil", "move"),
+    ("subprocess", "run"), ("subprocess", "Popen"), ("subprocess", "call"),
+    ("subprocess", "check_output"), ("subprocess", "check_call"),
+    ("subprocess", "getoutput"), ("subprocess", "getstatusoutput"),
+    ("socket", "socket"), ("socket", "create_connection"),
+    ("socket", "fromfd"), ("socket", "fromshare"),
+    ("importlib", "import_module"), ("importlib", "__import__"),
+    ("builtins", "eval"), ("builtins", "exec"), ("builtins", "compile"),
+    ("builtins", "__import__"),
+    ("pathlib", "Path"),  # 占位防误伤见下：实际不禁 Path 本身
+}
+_BANNED_ATTRS.discard(("pathlib", "Path"))
+# 整个模块禁止导入：进程执行 / 动态导入 / 原生调用，市场插件用不上
+_BANNED_IMPORTS = {"subprocess", "ctypes", "pty", "importlib",
+                   "multiprocessing", "runpy", "code", "codeop"}
+# getattr(x, "system") 这类字符串绕过：属性名命中即禁
+_BANNED_GETATTR = {a for _, a in _BANNED_ATTRS} | _BANNED_CALLS | {
+    "import_module", "__subclasses__", "__globals__", "__builtins__"}
+# 访问即禁的 dunder（沙箱逃逸常用链）
+_BANNED_DUNDERS = {"__subclasses__", "__globals__", "__builtins__",
+                   "__code__", "__closure__", "__base__", "__bases__"}
+
+
+def _dotted(node, module_alias):
+    """把属性链解析成点分名：o.system（o 是 os 别名）-> 'os.system'。"""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(module_alias.get(node.id, node.id))
+    return ".".join(reversed(parts))
 
 
 def validate_plugin_source(source: bytes) -> list:
-    """静态校验插件源码，返回问题列表（空 = 通过）。不执行任何代码。"""
+    """静态校验插件源码，返回问题列表（空 = 通过）。不执行任何代码。
+
+    除直写形式（os.system / eval / import subprocess）外，还追踪别名绕过：
+    import os as o; o.system() / from os import system; system() /
+    f = eval; f() / getattr(os, "system")() / __class__.__subclasses__ 等。
+    这是安装期筛查而非沙箱——插件最终仍是本地代码，只装信任的来源。
+    """
     try:
         text = source.decode("utf-8")
     except UnicodeDecodeError:
@@ -172,6 +261,58 @@ def validate_plugin_source(source: bytes) -> list:
     except SyntaxError as e:
         return [f"插件源码语法错误: {e}"]
     problems = []
+
+    # ---- 第一遍：收集别名（模块别名 / from 导入 / 危险函数赋值别名）
+    module_alias = {}        # 本地名 -> 真实模块，如 o -> os
+    from_import = {}         # 本地名 -> (模块, 原名)，如 s -> (os, system)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] in _BANNED_IMPORTS:
+                    problems.append(f"禁止导入 {a.name}（市场插件静态校验）")
+                module_alias[a.asname or a.name.split(".")[0]] = \
+                    a.name if a.asname else a.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod.split(".")[0] in _BANNED_IMPORTS:
+                problems.append(f"禁止导入 {mod}（市场插件静态校验）")
+            for a in node.names:
+                from_import[a.asname or a.name] = (mod, a.name)
+                if (mod.split(".")[0], a.name) in _BANNED_ATTRS:
+                    problems.append(
+                        f"禁止导入 {mod}.{a.name}（市场插件静态校验）")
+
+    def _is_dangerous_ref(node):
+        """节点是否引用危险函数（eval / os.system / from 导入的 system 等）。"""
+        if isinstance(node, ast.Name):
+            if node.id in _BANNED_CALLS:
+                return node.id
+            mod, orig = from_import.get(node.id, ("", ""))
+            if (mod.split(".")[0], orig) in _BANNED_ATTRS:
+                return f"{mod}.{orig}"
+        dotted = _dotted(node, module_alias)
+        if dotted:
+            head, _, tail = dotted.rpartition(".")
+            if (head.split(".")[0], tail) in _BANNED_ATTRS:
+                return dotted
+        return None
+
+    dangerous_names = set()
+    for _ in range(3):       # 多轮传播：f = eval; g = f; g()
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and (
+                    _is_dangerous_ref(node.value)
+                    or (isinstance(node.value, ast.Name)
+                        and node.value.id in dangerous_names)):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id not in dangerous_names:
+                        dangerous_names.add(t.id)
+                        changed = True
+        if not changed:
+            break
+
+    # ---- 第二遍：插件类检查 + 危险调用/属性
     has_scanner = False
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
@@ -182,25 +323,60 @@ def validate_plugin_source(source: bytes) -> list:
                 names = {t.id for stmt in node.body
                          if isinstance(stmt, ast.Assign)
                          for t in stmt.targets if isinstance(t, ast.Name)}
+                # AnnAssign 写法 name: str = "x" 同样算数
+                names |= {stmt.target.id for stmt in node.body
+                          if isinstance(stmt, ast.AnnAssign)
+                          and isinstance(stmt.target, ast.Name)}
                 if "name" not in names:
                     problems.append(f"插件类 {node.name} 缺 name 类属性")
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            mods = ([a.name for a in node.names]
-                    if isinstance(node, ast.Import) else [node.module or ""])
-            for m in mods:
-                if m.split(".")[0] in _BANNED_IMPORTS:
-                    problems.append(f"禁止导入 {m}（市场插件静态校验）")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _BANNED_DUNDERS:
+                problems.append(
+                    f"禁止访问 {node.attr}（市场插件静态校验）")
+        elif isinstance(node, ast.Name):
+            if node.id in ("__builtins__",):
+                problems.append(f"禁止使用 {node.id}（市场插件静态校验）")
         elif isinstance(node, ast.Call):
             fn = node.func
-            if isinstance(fn, ast.Name) and fn.id in _BANNED_CALLS:
-                problems.append(f"禁止调用 {fn.id}()（市场插件静态校验）")
-            elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
-                if (fn.value.id, fn.attr) in _BANNED_ATTRS:
+            ref = _is_dangerous_ref(fn)
+            if ref:
+                problems.append(f"禁止调用 {ref}()（市场插件静态校验）")
+            elif isinstance(fn, ast.Name) and fn.id in dangerous_names:
+                problems.append(
+                    f"禁止调用危险函数别名 {fn.id}()（市场插件静态校验）")
+            elif isinstance(fn, ast.Name) and fn.id == "getattr":
+                problems.extend(_check_getattr(node, module_alias))
+            elif isinstance(fn, ast.Name) and fn.id == "open":
+                mode = ""
+                if len(node.args) > 1 and isinstance(node.args[1], ast.Constant):
+                    mode = str(node.args[1].value)
+                for kw in node.keywords:
+                    if kw.arg == "mode" and isinstance(kw.value, ast.Constant):
+                        mode = str(kw.value.value)
+                if any(c in mode for c in "wax+"):
                     problems.append(
-                        f"禁止调用 {fn.value.id}.{fn.attr}()（市场插件静态校验）")
+                        "禁止 open() 写模式（市场插件静态校验）")
     if not has_scanner:
         problems.append("未定义继承 BaseScanner 的插件类")
-    return problems
+    # 同一问题多次出现只报一次，保持顺序
+    return list(dict.fromkeys(problems))
+
+
+def _check_getattr(node, module_alias) -> list:
+    """getattr(os, 'system') / getattr(任意, 'eval') 等字符串绕过。"""
+    if len(node.args) < 2:
+        return []
+    base = _dotted(node.args[0], module_alias) or ""
+    attr_node = node.args[1]
+    if isinstance(attr_node, ast.Constant) and isinstance(attr_node.value, str):
+        if attr_node.value in _BANNED_GETATTR:
+            return [f"禁止 getattr(..., {attr_node.value!r})"
+                    "（市场插件静态校验）"]
+        return []
+    if base.split(".")[0] in ("os", "sys", "subprocess", "socket",
+                               "importlib", "builtins", "shutil"):
+        return [f"禁止对 {base} 用动态 getattr（市场插件静态校验）"]
+    return []
 
 
 # ---------------------------------------------------------------- 已安装记账
@@ -351,11 +527,138 @@ def uninstall(name: str, plugins_dir: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------- 统一 API
+# 函数式 API（load_index/install/update_all/uninstall/list_installed/
+# verify_installed/check_updates）已构成完整闭环；下面是给 CLI / GUI /
+# 脚本调用的统一门面，避免每个调用方自己拼 entries + plugins_dir。
+fetch_index = load_index          # 索引拉取（本地文件 / file:// / http(s)）
+
+
+def get_entry(name: str, entries: list):
+    """按 name 取索引条目，没有返回 None。"""
+    for e in entries:
+        if e["name"] == name:
+            return e
+    return None
+
+
+def search_entries(entries: list, keyword: str = "") -> list:
+    """按关键词搜索引（name/description/author/tags，大小写不敏感）。"""
+    kw = str(keyword or "").strip().lower()
+    if not kw:
+        return list(entries)
+    out = []
+    for e in entries:
+        hay = " ".join([str(e.get("name", "")), str(e.get("description", "")),
+                        str(e.get("author", "")),
+                        " ".join(str(t) for t in e.get("tags") or [])]).lower()
+        if kw in hay:
+            out.append(e)
+    return out
+
+
+def installed_list(plugins_dir: str) -> list:
+    """已安装清单（列表形态，按 name 排序，含 name 字段，方便直接展示）。"""
+    return [{"name": name, **rec}
+            for name, rec in sorted(list_installed(plugins_dir).items())]
+
+
+class PluginMarket:
+    """插件市场统一 API：绑定索引来源与插件目录，一处调用全闭环。
+
+        market = PluginMarket("plugins/index.example.json", "plugins")
+        market.refresh()                 # 拉取/重读索引
+        market.list() / market.search("xss")
+        market.install("demo_plugin")    # sha256 + AST 审查，不过拒绝落盘
+        market.check_updates() / market.update() / market.update("name")
+        market.installed() / market.verify() / market.uninstall("name")
+
+    fetcher 可注入（source -> bytes），测试 mock / 自定义下载通道用；
+    默认本地文件直读、http(s) 走 requests（限时限量，见 _fetch_bytes）。
+    """
+
+    def __init__(self, index_source: str = "plugins/index.example.json",
+                 plugins_dir: str = "plugins", fetcher=None):
+        self.index_source = index_source
+        self.plugins_dir = plugins_dir
+        self.fetcher = fetcher
+        self._entries = None
+
+    # ---- 索引 ----
+    def refresh(self) -> list:
+        """拉取（或重读本地）索引并缓存，返回条目列表。"""
+        self._entries = load_index(self.index_source, fetcher=self.fetcher)
+        return self._entries
+
+    @property
+    def entries(self) -> list:
+        if self._entries is None:
+            self.refresh()
+        return self._entries
+
+    def list(self) -> list:
+        """索引条目 + 本地安装状态（installed / update_available）。"""
+        return check_updates(self.entries, self.plugins_dir)
+
+    def search(self, keyword: str = "") -> list:
+        rows = {r["name"]: r for r in self.list()}
+        return [rows[e["name"]] for e in search_entries(self.entries, keyword)]
+
+    def get(self, name: str):
+        return get_entry(name, self.entries)
+
+    # ---- 安装 / 更新 / 卸载 ----
+    def install(self, name: str, force: bool = False) -> dict:
+        return install_by_name(name, self.entries, self.plugins_dir,
+                               fetcher=self.fetcher, force=force)
+
+    def check_updates(self) -> list:
+        return [r for r in self.list() if r["update_available"]]
+
+    def update(self, name: str = None) -> list:
+        """更新单个（name 给定）或全部可更新插件，返回逐个结果列表。"""
+        if name is None:
+            return update_all(self.entries, self.plugins_dir,
+                              fetcher=self.fetcher)
+        entry = self.get(name)
+        if entry is None:
+            raise MarketError(f"索引里没有插件: {name}")
+        cur = list_installed(self.plugins_dir).get(name, {}).get("version")
+        if not cur:
+            raise MarketError(f"{name} 未安装，先 install 再 update")
+        if not version_gt(entry["version"], cur):
+            return [{"name": name, "ok": True, "from": cur,
+                     "to": cur, "note": "已是最新"}]
+        rec = self.install(name)
+        return [{"name": name, "ok": True, "from": cur, "to": rec["version"]}]
+
+    def uninstall(self, name: str) -> bool:
+        return uninstall(name, self.plugins_dir)
+
+    # ---- 已安装清单 / 复核 ----
+    def installed(self) -> list:
+        return installed_list(self.plugins_dir)
+
+    def verify(self) -> list:
+        return verify_installed(self.plugins_dir)
+
+
+__all__ = [
+    "MarketError", "MAX_PLUGIN_BYTES", "MAX_INDEX_BYTES", "MANIFEST_NAME",
+    "parse_version", "compare_versions", "version_gt",
+    "validate_entry", "load_index", "fetch_index", "get_entry",
+    "search_entries", "validate_plugin_source",
+    "list_installed", "installed_list", "verify_installed", "check_updates",
+    "install", "install_by_name", "update_all", "uninstall",
+    "PluginMarket", "main",
+]
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="plugin_market", description="插件市场")
-    ap.add_argument("cmd", choices=["list", "install", "update",
+    ap.add_argument("cmd", choices=["list", "search", "install", "update",
                                     "installed", "uninstall", "verify"])
     ap.add_argument("name", nargs="?", default="")
     ap.add_argument("--index", default="plugins/index.example.json")
@@ -376,8 +679,12 @@ def main(argv=None) -> int:
             print(f"{'已卸载' if ok else '不是市场安装的插件，未动'}: {args.name}")
             return 0 if ok else 1
         entries = load_index(args.index)
-        if args.cmd == "list":
-            for row in check_updates(entries, args.dir):
+        if args.cmd in ("list", "search"):
+            rows = check_updates(entries, args.dir)
+            if args.cmd == "search":
+                hit = {e["name"] for e in search_entries(entries, args.name)}
+                rows = [r for r in rows if r["name"] in hit]
+            for row in rows:
                 state = (f"已装 {row['installed']}"
                          + ("，可更新" if row["update_available"] else "")
                          if row["installed"] else "未安装")

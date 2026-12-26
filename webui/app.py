@@ -28,6 +28,8 @@ except ImportError:
 from core.config import ScanConfig
 from core.engine import run_scan
 from utils.report import save_html
+from webui.results import (filter_findings, findings_facets, queue_view,
+                           render_inline_preview, render_preview_page)
 from webui.taskqueue import QueueFull, ScanQueue
 
 app = Flask(__name__)
@@ -185,7 +187,16 @@ a{color:var(--acc)}
   <div class="bar"><i id="fill"></i></div>
   <div id="summary" class="status"></div>
   <div id="report"></div>
-  <table id="tbl"><thead><tr><th>等级</th><th>类别</th><th>问题</th><th>URL</th></tr>
+  <div class="opts" id="filters" style="display:none">
+    <label>等级 <select id="f_sev"><option value="">全部</option>
+      <option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option>
+      <option>LOW</option><option>INFO</option></select></label>
+    <label>模块 <select id="f_mod"><option value="">全部</option></select></label>
+    <label>关键字 <input type="text" id="f_q" style="width:160px"></label>
+    <button style="margin-top:0" onclick="applyFilter()">筛选</button>
+    <span class="status" id="f_count"></span>
+  </div>
+  <table id="tbl"><thead><tr><th>等级</th><th>类别</th><th>模块</th><th>问题</th><th>URL</th></tr>
   </thead><tbody id="rows"></tbody></table>
 </div>
 <div class="card">
@@ -220,7 +231,7 @@ function startScan(){
      if(d.error){alert(d.error);document.getElementById('go').disabled=false;return;}
      document.getElementById('status').textContent=
        d.status==='queued'?('排队中（第 '+d.position+' 位）…'):'准备中…';
-     listen(d.id);pollQueue();})
+     currentId=d.id;listen(d.id);pollQueue();})
    .catch(e=>{alert('启动失败:'+e);document.getElementById('go').disabled=false;});
 }
 function listen(id){
@@ -247,17 +258,22 @@ function pollQueue(){
   fetch(withTok('/queue'),{headers:TOKEN?{'X-Auth-Token':TOKEN}:{}})
    .then(r=>r.json()).then(d=>{
      const c=d.counts;
-     document.getElementById('qsummary').textContent='任务队列：运行 '+
-       c.running+'/'+c.max_concurrent+' · 排队 '+c.queued+'/'+c.max_queue+
-       ' · 完成 '+c.done;
+     document.getElementById('qsummary').textContent='任务队列：'+
+       (d.summary||('运行 '+c.running+'/'+c.max_concurrent+' · 排队 '+
+       c.queued+'/'+c.max_queue+' · 完成 '+c.done));
      const tb=document.getElementById('qrows');tb.innerHTML='';
      d.jobs.slice().reverse().slice(0,20).forEach(j=>{
        const tr=document.createElement('tr');
-       const st=(QSTATE[j.status]||j.status)+
-         (j.status==='queued'&&j.position?'（第 '+j.position+' 位）':'');
-       const prog=j.progress&&j.progress.total?
+       const st=j.state_label||((QSTATE[j.status]||j.status)+
+         (j.status==='queued'&&j.position?'（第 '+j.position+' 位）':''));
+       const bar='<div class="bar" style="margin:4px 0;min-width:90px">'+
+         '<i style="width:'+(j.progress_bar!=null?j.progress_bar:j.percent)+
+         '%"></i></div>';
+       const prog=(j.progress&&j.progress.total?
          j.progress.done+'/'+j.progress.total+' '+esc(j.progress.module||'')+
-         '（'+j.percent+'%）':'-';
+         '（'+j.percent+'%）':'-')+bar+
+         '<span class="status">等待 '+(j.wait_seconds!=null?j.wait_seconds:'-')+
+         's · 运行 '+(j.run_seconds!=null?j.run_seconds:'-')+'s</span>';
        tr.innerHTML='<td class="evi">'+esc(j.id)+'</td><td class="evi">'+
          esc(j.target)+'</td><td>'+esc(st)+'</td><td>'+prog+'</td>';
        const td=document.createElement('td');
@@ -276,20 +292,54 @@ function cancelJob(id){
    .then(r=>r.json()).then(()=>pollQueue()).catch(()=>{});
 }
 pollQueue();setInterval(pollQueue,2000);
-function render(d){
-  document.getElementById('summary').innerHTML='风险评分 <b>'+d.score+'/100</b> ['+d.grade+
-    '] · 发现 '+d.total_findings+' 项 · 耗时 '+d.elapsed+' · 请求 '+d.requests;
-  if(d.report_url){document.getElementById('report').innerHTML=
-    '<p>📄 <a href="'+esc(withTok(d.report_url))+'" target="_blank">查看完整 HTML 报告</a></p>';}
+let currentId='';
+function renderRows(findings){
   const rows=document.getElementById('rows');rows.innerHTML='';
-  d.findings.forEach(f=>{
+  findings.forEach(f=>{
     const tr=document.createElement('tr');
     tr.innerHTML='<td><span class="sev '+f.severity+'">'+f.severity+'</span></td>'+
-      '<td>'+esc(f.category)+'</td><td>'+esc(f.detail)+
+      '<td>'+esc(f.category)+'</td><td>'+esc(f.module||'')+'</td><td>'+esc(f.detail)+
       (f.evidence?'<div class="evi">'+esc(f.evidence)+'</div>':'')+'</td>'+
       '<td class="evi">'+esc(f.url)+'</td>';
     rows.appendChild(tr);
   });
+}
+function applyFilter(){
+  if(!currentId)return;
+  const p=new URLSearchParams();
+  const sev=document.getElementById('f_sev').value;
+  const mod=document.getElementById('f_mod').value;
+  const q=document.getElementById('f_q').value.trim();
+  if(sev)p.set('severity',sev);
+  if(mod)p.set('module',mod);
+  if(q)p.set('q',q);
+  fetch(withTok('/results/'+currentId+(p.toString()?'?'+p.toString():'')),{
+    headers:TOKEN?{'X-Auth-Token':TOKEN}:{}})
+   .then(r=>r.json()).then(d=>{
+     if(d.error){alert(d.error);return;}
+     renderRows(d.findings);
+     document.getElementById('f_count').textContent=
+       '筛选后 '+d.total+' / 共 '+d.total_findings+' 项';
+     const sel=document.getElementById('f_mod');
+     if(sel.options.length<=1&&d.facets){
+       Object.keys(d.facets.module).sort().forEach(m=>{
+         const o=document.createElement('option');o.value=m;
+         o.textContent=m+' ('+d.facets.module[m]+')';sel.appendChild(o);});
+     }
+   }).catch(e=>alert('筛选失败:'+e));
+}
+function render(d){
+  document.getElementById('summary').innerHTML='风险评分 <b>'+d.score+'/100</b> ['+d.grade+
+    '] · 发现 '+d.total_findings+' 项 · 耗时 '+d.elapsed+' · 请求 '+d.requests;
+  let links='';
+  if(d.preview_url){links+='📄 <a href="'+esc(withTok(d.preview_url))+
+    '" target="_blank">报告内嵌预览</a> ';}
+  if(d.report_url){links+='<a href="'+esc(withTok(d.report_url))+
+    '" target="_blank">查看完整 HTML 报告</a>';}
+  document.getElementById('report').innerHTML=links?'<p>'+links+'</p>':'';
+  document.getElementById('filters').style.display='flex';
+  renderRows(d.findings);
+  applyFilter();   // 拉 /results 补模块列与筛选项（失败则保留 SSE 结果）
 }
 </script></div></body></html>"""
 
@@ -367,6 +417,8 @@ def _run_job(job, report):
                "requests": res.request_count,
                "total_findings": len(res.findings),
                "report_url": report_url,
+               "preview_url": "/preview/" + sid,
+               "results_url": "/results/" + sid,
                "findings": [f.to_dict() for f in res.findings]})
     except Exception as e:
         q.put({"type": "done", "score": 0, "grade": "错误",
@@ -382,9 +434,56 @@ def _run_job(job, report):
 
 @app.route("/queue")
 def queue_status():
-    """任务队列全景：计数 + 每个任务的状态/排队位置/进度。"""
-    return jsonify({"counts": SCAN_QUEUE.counts(),
-                    "jobs": SCAN_QUEUE.snapshot()})
+    """任务队列全景：计数 + 每个任务的状态/排队位置/进度/等待与运行耗时。
+
+    兼容旧结构 {counts, jobs}，jobs 每项多 state_label/ahead/
+    wait_seconds/run_seconds/progress_bar，顶层多 summary 文案。
+    """
+    return jsonify(queue_view(SCAN_QUEUE.counts(), SCAN_QUEUE.snapshot()))
+
+
+@app.route("/results/<sid>")
+@app.route("/api/results/<sid>")
+def scan_results(sid):
+    """结果筛选 API：?severity=HIGH,CRITICAL&module=sqli,xss&category=
+    &confidence=确认&min_severity=medium&q=关键字&limit=50&offset=0
+
+    任务排队/运行中时 findings 为空、done=false（可轮询）；
+    未知任务 404，非法 severity 400。
+    """
+    if not _valid_sid(sid):
+        return jsonify({"error": "任务不存在"}), 404
+    entry = SCANS.get(sid)
+    snap = SCAN_QUEUE.get(sid)
+    if entry is None and snap is None:
+        return jsonify({"error": "任务不存在"}), 404
+    result = entry.get("result") if entry else None
+    findings = [f.to_dict() for f in result.findings] if result else []
+    limit = request.args.get("limit")
+    try:
+        page, total = filter_findings(
+            findings,
+            severity=request.args.get("severity"),
+            module=request.args.get("module"),
+            category=request.args.get("category"),
+            confidence=request.args.get("confidence"),
+            min_severity=request.args.get("min_severity"),
+            query=request.args.get("q"),
+            limit=_to_int(limit, 0, 0, 100000) if limit is not None else None,
+            offset=_to_int(request.args.get("offset"), 0, 0, 1000000))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({
+        "id": sid,
+        "status": (snap or {}).get(
+            "status", "done" if entry and entry.get("done") else "unknown"),
+        "done": bool(entry and entry.get("done")),
+        "target": getattr(result, "target", (snap or {}).get("target", "")),
+        "total": total, "total_findings": len(findings),
+        "findings": page, "facets": findings_facets(findings),
+        "preview_url": "/preview/" + sid,
+        "report_url": "/report/" + sid,
+    })
 
 
 @app.route("/status/<sid>")
@@ -441,6 +540,35 @@ def report(sid):
         return "报告不存在", 404
     with open(path, encoding="utf-8") as f:
         return f.read()
+
+
+@app.route("/preview/<sid>")
+@app.route("/report/<sid>/preview")
+def report_preview(sid):
+    """HTML 报告内嵌预览：工具栏 + iframe(sandbox) 内嵌 /report/<sid>。
+
+    报告文件不存在但内存里有结果时，退化为 findings 内嵌表格预览；
+    两者皆无（未完成/已过期/不存在）回 404。
+    """
+    if not _valid_sid(sid):
+        return "报告不存在", 404
+    entry = SCANS.get(sid)
+    result = entry.get("result") if entry else None
+    path = os.path.join(REPORT_DIR, f"report_{sid}.html")
+    if os.path.exists(path):
+        report_url = "/report/" + sid
+        token = request.args.get("token") or ""
+        if token:      # 已通过 _guard 校验，透传给 iframe 内的报告请求
+            from urllib.parse import quote
+            report_url += "?token=" + quote(token, safe="")
+        total = len(result.findings) if result else None
+        return render_preview_page(sid, report_url, total)
+    if result is not None:
+        page, _total = filter_findings(
+            [f.to_dict() for f in result.findings])
+        return render_inline_preview(sid, page,
+                                     target=getattr(result, "target", ""))
+    return "报告不存在（任务未完成或已过期）", 404
 
 
 def main():

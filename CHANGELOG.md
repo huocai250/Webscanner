@@ -1,5 +1,25 @@
 # 更新日志
 
+## v14.6.0
+
+**优化升级**：回归量化、提速、检测扩面与交付体验，模块增至 90 个。
+
+### 🎯 质量与提速
+- 真实场景回归与误报量化：5 场景自动回归，检出率/误报率/精确率量化表，`--min-recall/--max-fp` 门禁
+- 模板按指纹预筛选：`--poc-prefilter [strict|prioritize]`，只跑匹配指纹的 PoC 模板
+- headless 模板执行器：`--headless`，Playwright 可选依赖，未装优雅跳过并提示
+
+### 🧪 检测扩面
+- GraphQL/JWT 检测模块：GraphQL 内省/批量/字段建议，JWT alg=none/弱密钥离线校验/kid 注入特征/exp 异常（只检测）
+- 扫描对比报告：`--diff-reports OLD NEW`，新增/已修复/持续三分类
+
+### 📦 交付与体验
+- pip 命令入口：`webscanner` console_scripts
+- 发布自动化：打 `v*.*.*` tag 自动测试、打包 zip 并发布 Release
+- Web UI 升级：任务队列可视化、结果筛选 API、报告内嵌预览
+- 插件市场做实：AST 审查加固、版本比较、统一 API 与 CLI search
+- 英文 README（README.en.md）；main.py 参数解析拆分至 core/cli_args.py
+
 ## v14.5.0
 
 **功能大更新**：资产发现、检测扩面、效率与交付全面升级，模块增至 88 个。

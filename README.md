@@ -5,10 +5,10 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v14.5.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-v14.6.0-blue">
   <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
-  <img alt="Modules" src="https://img.shields.io/badge/modules-88-orange">
+  <img alt="Modules" src="https://img.shields.io/badge/modules-90-orange">
   <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-8595-red">
 </p>
 
@@ -16,8 +16,10 @@
 
 WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏洞检测、PoC 自动化验证、服务级检查、攻击链组装和报告生成整合在同一套工具中。扫描结论尽量附带可复现的请求、响应与证据，便于复核、修复和交付。
 
-当前版本：**v14.5.0**  
+当前版本：**v14.6.0**  
 作者：火柴（[huocai250](https://github.com/huocai250)）
+
+[English README](README.en.md)
 
 ---
 
@@ -43,7 +45,7 @@ WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏�
 
 | 能力 | 说明 |
 |---|---|
-| **88 个扫描模块** | 覆盖信息收集、指纹识别、WAF 识别、配置与传输安全、信息泄露、注入、跨站、文件与路径、API、认证授权及常见服务风险；其中 36 个为被动模块 |
+| **90 个扫描模块** | 覆盖信息收集、指纹识别、WAF 识别、配置与传输安全、信息泄露、注入、跨站、文件与路径、API、认证授权及常见服务风险；其中 36 个为被动模块 |
 | **8,595 个 PoC 模板** | 内置 29 个中文应急模板与 8,566 个 nuclei 兼容模板，支持按 ID、标签和严重等级筛选 |
 | **证据化结论** | 发现默认附带请求与响应报文、证据、置信度和修复建议，减少只有“疑似”结论的情况 |
 | **攻击链编排** | 11 条链路规则可将相关发现串联为完整路径，并支持发现服务后自动 pivot 到对应检查 |
@@ -56,14 +58,15 @@ WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏�
 | **多格式报告** | JSON、HTML、Markdown、CSV、PDF、SARIF 2.1.0，支持报告标题与机构名定制 |
 | **可扩展** | YAML 签名模板、自定义 YAML 规则、自定义 PoC、Python 插件与插件市场、模块脚手架和配置文件 |
 
-### v14.5.0 更新重点
+### v14.6.0 更新重点
 
-- 资产发现：子域名字典、证书透明日志查询与端口并发探测，一次摸清攻击面。
-- 指纹规则扩充至 168 条，新增 WAF 识别（25 家厂商签名），JS 敏感信息挖掘更全面。
-- API 测参支持 Swagger/OpenAPI 导入逐接口测试，越权检测支持双账号重放对比。
-- 新增参数污染、HTTP 请求走私时序探测、OAuth 配置检查、批量赋值、速率限制、备份文件与调试端点等检测模块，模块总数增至 88 个。
-- 效率与稳定性：代理池轮换与健康检查、断点续扫、增量扫描、请求重放、字典管理、误报标记。
-- 交付与联动：多语言报告、交付打包、Burp 联动、持续监控、Webhook 通知、插件市场、Web UI 任务队列、自定义 YAML 规则。
+- 真实场景回归与误报量化：内置 5 场景自动回归，检出率/误报率量化输出，带门禁阈值。
+- 模板按指纹预筛选（`--poc-prefilter`）：先指纹识别只跑匹配的 PoC 模板，大幅提速。
+- headless 模板执行器（`--headless`）：Playwright 可选依赖，跑 headless 类模板，未装优雅跳过。
+- 扫描对比报告（`--diff-reports`）：两次扫描新增/已修复/持续三分类对比。
+- pip 命令入口：`pip install -e .` 后直接用 `webscanner` 命令；发布自动化（打 tag 自动打包发 Release）。
+- GraphQL/JWT 检测面扩充，模块总数增至 90 个；Web UI 队列可视化、结果筛选与报告预览。
+- 插件市场做实：AST 审查加固、版本比较与统一 API；英文 README 与代码拆分。
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -570,6 +573,7 @@ CI 在 Ubuntu 与 Windows 上覆盖 Python 3.10、3.12、3.13 和 3.14，执行�
 
 近期版本：
 
+- **v14.6.0** — 回归误报量化、指纹预筛选、headless 执行器、报告 diff、pip 入口、GraphQL/JWT 检测面，模块增至 90 个。
 - **v14.5.0** — 资产发现、WAF 识别、API 测参、越权检测、代理池、断点续扫、增量扫描、多语言报告、交付打包、Burp 联动、持续监控、插件市场与自定义 YAML 规则，模块增至 88 个。
 - **v14.4.0** — 连接池优化、PDF 报告、模板校验与增量更新、GUI 拆分、57 处模板修复、20 项审查修复。
 - **v14.3.0** — GUI 布局重构、多目标并发、请求/响应双栏查看。
