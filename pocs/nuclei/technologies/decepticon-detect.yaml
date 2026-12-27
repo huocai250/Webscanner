@@ -1,0 +1,34 @@
+id: decepticon-detect
+
+info:
+  name: Decepticon - Detect
+  author: rxerium,shadowserver
+  severity: info
+  description: |
+    Detected Decepticon, an autonomous red-team agent platform whose opt-in web dashboard (served on localhost:3000 via /web) exposed the product name and tagline in its Next.js page title and body.
+  reference:
+    - https://github.com/BitterSecurity/Decepticon
+    - https://blog.gitguardian.com/ai-pentesting-tools-beyond-artex/
+  metadata:
+    max-request: 1
+    verified: true
+    shodan-query: http.favicon.hash:-1814445533
+  tags: tech,decepticon,detect,ai,ai-attack-framework
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Decepticon'
+          - 'Autonomous Red Team Platform'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+# digest: 4b0a00483046022100b07bf341f8da845e14a471ca543c8baa837d167ef5ba3f748cfa6ec3dc6f6bf902210088dc8b0d1e9af95eb6191356b661136d67d1e41b9c32a21e698481b2f946ad02:922c64590222798bb761d5b6d8e72950

@@ -1,0 +1,37 @@
+id: redamon-detect
+
+info:
+  name: RedAmon - Detect
+  author: rxerium,shadowserver
+  severity: info
+  description: |
+    Detected RedAmon, a security reconnaissance and vulnerability assessment dashboard built on Next.js. The inline theme marker redamon-theme was server-rendered into every page, making it a reliable unique anchor even behind variant titles.
+  reference:
+    - https://github.com/samugit83/RedAmon
+    - https://blog.gitguardian.com/ai-pentesting-tools-beyond-artex/
+  metadata:
+    max-request: 1
+    verified: true
+    shodan-query: http.title:"RedAmon"
+  tags: tech,redamon,detect,ai,ai-attack-framework
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'RedAmon'
+          - 'redamon-theme'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+# digest: 490a00463044022060d2f55dfaf851513c2b8e288c5fd571d0d865bbba0a26de549f718ce1854efb02207bbddf7ab36c869c430a17e95521e24981bc5a7e23a79fadccd9f418899eacd2:922c64590222798bb761d5b6d8e72950
