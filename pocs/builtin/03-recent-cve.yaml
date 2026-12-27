@@ -1,0 +1,35 @@
+id: wvs-proxmox-cve-2026-157312
+info:
+  name: Proxmox VE 控制台逃逸 (CVE-2026-157312 / spiceterm 堆溢出) 版本检测
+  author: huocai250
+  severity: critical
+  category: 权限提升
+  description: |
+    检测 Proxmox VE 面板版本。VE 7/8 无修复包（spiceterm 3.3.1/vncterm 1.8.2 及更早），
+    VE 9 需 spiceterm>=3.4.3、vncterm>=1.9.3。本模板只做指纹/版本检测，不发送利用载荷；
+    VE 9 面板版本无法区分包补丁级别，命中后需在主机上核对 dpkg -l spiceterm vncterm。
+  reference:
+    - https://corgea.com/research/proxmox-spiceterm-vncterm-console-host-root-cve-2026-157312-december-2026
+  tags: cve,cve2026,proxmox,privesc,version-check
+  metadata:
+    product: [proxmox]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "Proxmox Virtual Environment</title>"
+      - type: regex
+        part: body
+        regex:
+          - "pvemanagerlib\\.js\\?ver=[78]\\.[0-9]+"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "pvemanagerlib\\.js\\?(ver=[0-9.]+-[0-9]+)"
