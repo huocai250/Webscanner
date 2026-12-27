@@ -52,7 +52,7 @@ CACHE_DIR = os.path.join(ROOT, ".cache", "nuclei-templates")
 DEST_DIR = os.path.join(ROOT, "pocs", "nuclei")
 MANIFEST_PATH = os.path.join(ROOT, "pocs", "local-patches.json")
 # 与现有收录口径一致：口令爆破/喷洒类不收
-SKIP_DIRS = {"default-logins", "token-spray", ".github", ".git"}
+SKIP_DIRS = {"default-logins", "token-spray", "credential-stuffing", ".github", ".git"}
 
 # 删除保护：源为空（拉取失败/指错目录的典型症状）一律拒绝；
 # 单次同步拟删除数超过 max(下限, 现有数 * 比例) 也拒绝——
