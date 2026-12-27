@@ -5,18 +5,18 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v14.6.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-v14.7.0-blue">
   <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Modules" src="https://img.shields.io/badge/modules-90-orange">
-  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-8595-red">
+  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11862-red">
 </p>
 
 > **仅供授权渗透测试与安全研究使用。** 未经目标系统所有者书面授权，不得对任何系统进行扫描或验证。
 
 WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏洞检测、PoC 自动化验证、服务级检查、攻击链组装和报告生成整合在同一套工具中。扫描结论尽量附带可复现的请求、响应与证据，便于复核、修复和交付。
 
-当前版本：**v14.6.0**  
+当前版本：**v14.7.0**  
 作者：火柴（[huocai250](https://github.com/huocai250)）
 
 [English README](README.en.md)
@@ -57,6 +57,13 @@ WebVulnScanner 面向授权安全测试场景，将资产与指纹识别、漏�
 | **交付与联动** | 多语言报告、报告与证据一键打包交付、Burp 流量导入与发现导出、持续监控重扫、Webhook 通知（钉钉/飞书/通用） |
 | **多格式报告** | JSON、HTML、Markdown、CSV、PDF、SARIF 2.1.0，支持报告标题与机构名定制 |
 | **可扩展** | YAML 签名模板、自定义 YAML 规则、自定义 PoC、Python 插件与插件市场、模块脚手架和配置文件 |
+
+### v14.7.0 更新重点
+
+- PoC 模板同步 nuclei-templates 最新版：8595 → **11862** 个，2026 年 CVE 模板增至 856 个
+- 新增 Proxmox VE CVE-2026-157312 指纹/版本检测（VE 7/8 无修复包分支命中提示）
+- `-t/--threads` 取消 256 上限，连接池随线程数放大
+- 防御侧 16 项升级：误报库默认套用、置信度按证据分级、响应体上限、请求预算尝试计数、429 退避熔断、模块超时、缓存 TTL、爬虫 URL 规范化、回归陷阱场景扩至 10 个
 
 ### v14.6.0 更新重点
 
@@ -573,6 +580,7 @@ CI 在 Ubuntu 与 Windows 上覆盖 Python 3.10、3.12、3.13 和 3.14，执行�
 
 近期版本：
 
+- **v14.7.0** — PoC 模板增至 11862（2026 CVE 856）、Proxmox CVE-2026-157312 检测、-t 无上限、防御侧 16 项升级。
 - **v14.6.0** — 回归误报量化、指纹预筛选、headless 执行器、报告 diff、pip 入口、GraphQL/JWT 检测面，模块增至 90 个。
 - **v14.5.0** — 资产发现、WAF 识别、API 测参、越权检测、代理池、断点续扫、增量扫描、多语言报告、交付打包、Burp 联动、持续监控、插件市场与自定义 YAML 规则，模块增至 88 个。
 - **v14.4.0** — 连接池优化、PDF 报告、模板校验与增量更新、GUI 拆分、57 处模板修复、20 项审查修复。

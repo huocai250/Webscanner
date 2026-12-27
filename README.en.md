@@ -5,11 +5,11 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v14.6.0-blue">
+  <img alt="Version" src="https://img.shields.io/badge/version-v14.7.0-blue">
   <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Modules" src="https://img.shields.io/badge/modules-90-orange">
-  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-8595-red">
+  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11862-red">
 </p>
 
 > **For authorized penetration testing and security research only.** Do not scan or test any system without the owner's written authorization.
@@ -18,7 +18,7 @@
 
 WebVulnScanner combines asset and fingerprint discovery, vulnerability detection, automated PoC verification, service-level checks, attack-chain assembly and report generation in one tool. Findings carry reproducible requests, responses and evidence wherever possible, so results can be reviewed, fixed and delivered.
 
-Current version: **v14.6.0**
+Current version: **v14.7.0**
 Author: 火柴 ([huocai250](https://github.com/huocai250))
 
 ---
