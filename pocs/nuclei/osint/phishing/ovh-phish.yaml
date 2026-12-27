@@ -1,0 +1,37 @@
+id: ovh-phish
+
+info:
+  name: OVHcloud phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A OVHcloud phishing website was detected
+  reference:
+    - https://ovhcloud.com
+  metadata:
+    max-request: 1
+  tags: phishing,ovh,cloud,hosting,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - '<title>Global Cloud Service Provider'
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"ovhcloud.com")'
+          - '!contains(host,"ovh.com")'
+        condition: and
+# digest: 490a004630440220113d387723d633b647b0c3f9508316a577ccc70d7e6797b3f4f7afab41bbd73802202eddcbf3b45856486c33a86e83ebf57aeb33251684ac6f74c915f52ca60e608d:922c64590222798bb761d5b6d8e72950

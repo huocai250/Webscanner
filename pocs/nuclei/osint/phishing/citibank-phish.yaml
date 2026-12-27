@@ -1,0 +1,39 @@
+id: citibank-phish
+
+info:
+  name: Citibank phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Citibank phishing website was detected
+  reference:
+    - https://citi.com
+  metadata:
+    max-request: 1
+  tags: phishing,citibank,citi,bank,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Citi'
+          - 'Citibank is the consumer division of financial services multinational Citigroup. Citibank was founded in 1812 as the City Bank of New York, and later became First National City Bank of New York. Citibank provides credit cards, mortgages, personal loans, commercial loans, and lines of credit.'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"citi.com")'
+          - '!contains(host,"citibank.com")'
+        condition: and
+# digest: 490a004630440220386d4c450a366d4c1a5ecee0505dca8023c4a3d5581d2ff90f3b1c6a64b95ed90220310cb4465312b0f90bada31ba951fb642dc9b03c50d1340b2619844f784ed9bf:922c64590222798bb761d5b6d8e72950

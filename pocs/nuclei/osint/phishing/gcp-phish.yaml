@@ -1,0 +1,37 @@
+id: gcp-phish
+
+info:
+  name: Google Cloud Platform phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Google Cloud Platform phishing website was detected
+  reference:
+    - https://cloud.google.com
+  metadata:
+    max-request: 1
+  tags: phishing,gcp,google-cloud,cloud,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - "Meet your business challenges head on with cloud computing services from Google, including data management, hybrid & multi-cloud, and AI & ML."
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"cloud.google.com")'
+          - '!contains(host,"google.com")'
+        condition: and
+# digest: 4b0a00483046022100b3de82e41e49efc9973435d0f3014d0cf980311ade9480406449df6295ce23a3022100febf2b9b71d36c4647a193e9e8c6c8cdeaa505b97f7a8c14a0d9147423867898:922c64590222798bb761d5b6d8e72950

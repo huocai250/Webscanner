@@ -1,0 +1,37 @@
+id: valorant-phish
+
+info:
+  name: VALORANT phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A VALORANT phishing website was detected
+  reference:
+    - https://playvalorant.com
+  metadata:
+    max-request: 1
+  tags: phishing,valorant,riot-games,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - "Riot Games presents VALORANT: a 5v5 character-based tactical FPS where precise gunplay meets unique agent abilities. Learn about VALORANT and its stylish cast"
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"playvalorant.com")'
+          - '!contains(host,"riotgames.com")'
+        condition: and
+# digest: 490a004630440220128f0d2d60cb5d47b7cd42252b42ecb778ce8da3fb399637a51c91bd25cea62f022061eb6f39aa1fb9f1d8e069e8330f5601f1f946061bb55465d228ebf5491064c0:922c64590222798bb761d5b6d8e72950

@@ -1,0 +1,37 @@
+id: magento-phish
+
+info:
+  name: Magento phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Magento phishing website was detected
+  reference:
+    - https://magento.com
+  metadata:
+    max-request: 1
+  tags: phishing,magento,ecommerce,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - '<title>Adobe Commerce (Magento) | Ecommerce Platform'
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"magento.com")'
+          - '!contains(host,"adobe.com")'
+        condition: and
+# digest: 490a0046304402204863b4e7a47b7d29fd3cfd1c0fbf6e3dc449b4da72b21bdb16d678c69ad3e33f0220418fe515093bc777560a99ec8be0ae715c6d5bf86c1d0a869ba783e6822dd508:922c64590222798bb761d5b6d8e72950

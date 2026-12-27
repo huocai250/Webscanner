@@ -1,0 +1,39 @@
+id: square-phish
+
+info:
+  name: Square phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Square phishing website was detected
+  reference:
+    - https://squareup.com
+  metadata:
+    max-request: 1
+  tags: phishing,square,payment,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - "Sell anywhere. Diversify revenue streams. Streamline operations. Manage your staff. Get paid faster. Sign up for Square today."
+          - 'Square Dashboard'
+        condition: or
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"squareup.com")'
+          - '!contains(host,"square.com")'
+        condition: and
+# digest: 4b0a00483046022100e38d44a718355886d5e57925916ddc1c0bc5cad555a67d11a8e7702440ab79b80221009b7a077511333ab384cff227281ed61fee18ef71289be71b0642942ab635d500:922c64590222798bb761d5b6d8e72950

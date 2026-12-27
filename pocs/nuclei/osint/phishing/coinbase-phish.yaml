@@ -1,0 +1,52 @@
+id: coinbase-phish
+
+info:
+  name: Coinbase phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Coinbase phishing website was detected
+  reference:
+    - https://coinbase.com
+  metadata:
+    max-request: 1
+  tags: phishing,coinbase,crypto,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - 'Coinbase - Buy and Sell Bitcoin, Ethereum, and more with trust'
+          - '<title>Coinbase</title>'
+          - 'Sign in to Coinbase'
+          - 'Log in to Coinbase'
+        condition: or
+
+      - type: word
+        part: body
+        words:
+          - 'password'
+          - 'signin'
+          - 'sign-in'
+          - 'login'
+          - 'log-in'
+        condition: or
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"coinbase.com")'
+          - '!contains(host,"coinbase.co")'
+        condition: and
+# digest: 490a00463044022050e29fe2ea1bf8cfe1a077621466cf326d1e65af42e01eeea6728c2bd013880202201382cf13d09bba09992b89d68a4c70d40922f2175a448ec4fd94e2974fe8d7a1:922c64590222798bb761d5b6d8e72950

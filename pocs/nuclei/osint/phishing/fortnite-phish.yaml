@@ -1,0 +1,39 @@
+id: fortnite-phish
+
+info:
+  name: Fortnite phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Fortnite phishing website was detected
+  reference:
+    - https://fortnite.com
+  metadata:
+    max-request: 1
+  tags: phishing,fortnite,epic-games,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Fortnite'
+          - '<title>Fortnite | Free-to-Play Cross-Platform Game - Fortnite'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"fortnite.com")'
+          - '!contains(host,"epicgames.com")'
+        condition: and
+# digest: 4a0a00473045022100b5f701bc8275ac95db1013e3e4b31f25ec62f78f153ee436353a814bd046a6cf02207403dbca95869a000adf3b78999eb0d108e26abe729648cbc2be00a07929df25:922c64590222798bb761d5b6d8e72950

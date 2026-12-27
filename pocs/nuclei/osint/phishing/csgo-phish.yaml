@@ -1,0 +1,39 @@
+id: csgo-phish
+
+info:
+  name: CS:GO phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A CS:GO phishing website was detected
+  reference:
+    - https://counter-strike.net
+  metadata:
+    max-request: 1
+  tags: phishing,csgo,steam,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'VALVE_PUBLIC_PATH = "https:\/\/www.counter-strike.net\/\/public\/"'
+          - 'https://www.counter-strike.net/public/'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"counter-strike.net")'
+          - '!contains(host,"steampowered.com")'
+        condition: and
+# digest: 4b0a00483046022100cec03765c2beca1242bfb1a6660af3793137b694fa095640e94ba7a45a444914022100d317a5c852feada406609802cb7c204560dc7d651f016e9be2dbf7e232c4c8ee:922c64590222798bb761d5b6d8e72950

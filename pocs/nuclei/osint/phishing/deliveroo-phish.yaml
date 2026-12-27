@@ -1,0 +1,37 @@
+id: deliveroo-phish
+
+info:
+  name: deliveroo phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A deliveroo phishing website was detected
+  reference:
+    - https://deliveroo.co.uk
+  metadata:
+    max-request: 1
+  tags: phishing,deliveroo,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Deliveroo - Takeaway Food Delivery from Local Restaurants &amp; Shops'
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"deliveroo.com")'
+          - '!contains(host,"deliveroo.co.uk")'
+        condition: and
+# digest: 490a00463044022076b249a68f847a556b899d4b9d0ab5aa7ac080d7ad46cef3e70640559313cb6602202fd2ed7b413a7a4823c30b48f4a100c0057833fb04b372d5c58255302c8c2107:922c64590222798bb761d5b6d8e72950

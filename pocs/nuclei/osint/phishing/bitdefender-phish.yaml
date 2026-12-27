@@ -1,0 +1,37 @@
+id: bitdefender-phish
+
+info:
+  name: bitdefender phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A bitdefender phishing website was detected
+  reference:
+    - https://bitdefender.com
+  metadata:
+    max-request: 1
+  tags: phishing,bitdefender,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Bitdefender - Global Leader in Cybersecurity Software'
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"bitdefender.com")'
+          - '!contains(host,"bitdefender.co.uk")'
+        condition: and
+# digest: 4b0a00483046022100efd6d1ab02845afdc9ef19da577d13b65cdb9203e3f86472e5d27a9a7de3acce022100901d5573fedd2244fdedafc0ac3eeb26b9cd3ccb61add06e2be2816f655d5fb2:922c64590222798bb761d5b6d8e72950

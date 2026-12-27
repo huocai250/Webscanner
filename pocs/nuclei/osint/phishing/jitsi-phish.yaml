@@ -1,0 +1,37 @@
+id: jitsi-phish
+
+info:
+  name: Jitsi phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    A Jitsi phishing website was detected
+  reference:
+    - https://jitsi.org
+  metadata:
+    max-request: 1
+  tags: phishing,jitsi,video,communication,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - '<title>Free Video Conferencing Software for Web &amp; Mobile | Jitsi'
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"jitsi.org")'
+          - '!contains(host,"meet.jit.si")'
+        condition: and
+# digest: 490a0046304402200b57e1aa4705db690a63cbb2049a74b9e933495afbb6b852b27de00bd1d72aaf022001daab1c45084cd4dc7898ca297b56515e5c31748162b9d7ceaeeeb5fd27535b:922c64590222798bb761d5b6d8e72950

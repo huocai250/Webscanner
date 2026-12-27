@@ -1,0 +1,39 @@
+id: audible-phish
+
+info:
+  name: Audible phishing Detection
+  author: rxerium
+  severity: info
+  description: |
+    An Audible phishing website was detected
+  reference:
+    - https://audible.com
+  metadata:
+    max-request: 1
+  tags: phishing,audible,amazon,osint,discovery
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}"
+
+    host-redirects: true
+    max-redirects: 2
+
+    matchers-condition: and
+    matchers:
+      - type: word
+        words:
+          - 'Audible'
+          - 'Try Audible free for 30 days! Start listening to best-selling audiobooks, exclusive Originals, and free podcasts with the Audible app.'
+        condition: and
+
+      - type: status
+        status:
+          - 200
+
+      - type: dsl
+        dsl:
+          - '!contains(host,"audible.com")'
+          - '!contains(host,"amazon.com")'
+        condition: and
+# digest: 490a004630440220050208fe86c0abd978ab2dd56c5e1fc5fefffcd4270c70e163b8de6df0a9ee43022045ce2e9a7498d7b18600fc494972dded4bb26e57dd2548bcfd8c7a06685f0458:922c64590222798bb761d5b6d8e72950
