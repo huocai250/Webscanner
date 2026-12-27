@@ -85,6 +85,16 @@ def parse_args():
     crawl.add_argument("--max-depth", type=_num_type("max_depth", int), help="爬取深度（默认 2）")
     crawl.add_argument("--max-requests", type=_num_type("max_requests", int), metavar="N",
                        help="请求总预算上限（0=不限制），控制扫描开销")
+    crawl.add_argument("--max-response-bytes", type=_num_type("max_response_bytes", int), metavar="N",
+                       help="响应体上限字节（默认5MB，0=不限），截断标注证据不完整")
+    crawl.add_argument("--request-deadline", type=_num_type("request_deadline", float), metavar="S",
+                       help="单请求总截止秒（0=timeout*3）")
+    crawl.add_argument("--retry-non-idempotent", action="store_true",
+                       help="POST/PATCH 也重试（默认不重试，防重复提交）")
+    crawl.add_argument("--module-timeout", type=_num_type("module_timeout", float), metavar="S",
+                       help="单模块软超时秒（0=不限，超时放弃等待并标注覆盖不完整）")
+    crawl.add_argument("--block-circuit-threshold", type=_num_type("block_circuit_threshold", int), metavar="N",
+                       help="连续403/429熔断阈值（默认20，0=关）")
 
     scope = p.add_argument_group("作用域与模式")
     scope.add_argument("--scope", action="append", default=[], metavar="HOST",

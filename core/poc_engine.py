@@ -21,6 +21,8 @@ import os
 import random
 import re
 import string
+import time
+from collections import Counter
 from urllib.parse import quote, unquote, urlparse
 
 from core.template_engine import header_matcher_has_values, match_header
@@ -360,6 +362,140 @@ def dsl_match(expr, fields):
         return False
 
 
+# _dsl_fields 真实提供的字段（带 _N 下标的历史字段另算）
+KNOWN_DSL_FIELDS = frozenset({
+    "status_code", "body", "header", "all_headers", "content_length",
+    "duration", "response_time", "raw", "response", "request",
+})
+_INDEXED_DSL_FIELD_RE = re.compile(
+    r"^(body|header|all_headers|status_code|content_length|duration|"
+    r"response_time)_\d+$")
+_DSL_KEYWORDS = frozenset({"true", "false", "null", "nil", "none",
+                           "and", "or", "not"})
+
+
+def _template_dsl_exprs(tpl):
+    """模板内全部 DSL 表达式（matcher + extractor）。"""
+    exprs = []
+    for req in tpl.get("http") or tpl.get("requests") or []:
+        if not isinstance(req, dict):
+            continue
+        for section in ("matchers", "extractors"):
+            for item in req.get(section) or []:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("type", "")).lower() != "dsl":
+                    continue
+                raw = item.get("dsl") or []
+                exprs += [str(e) for e in
+                          (raw if isinstance(raw, list) else [raw])]
+    return exprs
+
+
+def _template_dsl_variables(tpl):
+    """模板自带变量名（variables/payloads/extractor internal 名），
+    DSL 里引用它们不算未知字段。"""
+    names = set()
+
+    def _add_mapping(mapping):
+        if isinstance(mapping, dict):
+            names.update(str(k) for k in mapping)
+        elif isinstance(mapping, list):
+            for item in mapping:
+                if isinstance(item, dict):
+                    names.update(str(k) for k in item)
+
+    _add_mapping(tpl.get("variables"))
+    for req in tpl.get("http") or tpl.get("requests") or []:
+        if not isinstance(req, dict):
+            continue
+        _add_mapping(req.get("variables"))
+        _add_mapping(req.get("payloads"))
+        for ex in req.get("extractors") or []:
+            if isinstance(ex, dict) and ex.get("name"):
+                names.add(str(ex["name"]))
+    return names
+
+
+def dsl_unknown_field_stats(templates) -> dict:
+    """统计模板 DSL 用到的不支持字段/函数。
+
+    返回 {"fields": {字段: 用到它的模板数}, "functions": {...},
+    "templates_affected": n, "templates_total": n}。未知字段在
+    求值时恒为 None，相关 matcher 实际永远不命中——加载期
+    把这个覆盖缺口数出来告警，而不是静默当「没漏洞」。
+    """
+    field_templates, func_templates = Counter(), Counter()
+    affected = 0
+    templates = [t for t in (templates or []) if isinstance(t, dict)]
+    for tpl in templates:
+        exprs = _template_dsl_exprs(tpl)
+        if not exprs:
+            continue
+        known = KNOWN_DSL_FIELDS | _template_dsl_variables(tpl)
+        unknown_fields, unknown_funcs = set(), set()
+        for expr in exprs:
+            try:
+                toks = _tokenize(expr)
+            except Exception:               # noqa: BLE001
+                continue
+            for i, (kind, value) in enumerate(toks):
+                if kind != "ident":
+                    continue
+                name = value.split(".")[0]
+                nxt = toks[i + 1] if i + 1 < len(toks) else ("eof", "")
+                if nxt == ("op", "("):
+                    if name not in _DSL.FUNCS:
+                        unknown_funcs.add(name)
+                elif name.lower() in _DSL_KEYWORDS:
+                    continue
+                elif name not in known \
+                        and not _INDEXED_DSL_FIELD_RE.match(name):
+                    unknown_fields.add(name)
+        if unknown_fields or unknown_funcs:
+            affected += 1
+            field_templates.update(unknown_fields)
+            func_templates.update(unknown_funcs)
+    return {"fields": dict(field_templates),
+            "functions": dict(func_templates),
+            "templates_affected": affected,
+            "templates_total": len(templates)}
+
+
+_DSL_WARNED_SIGNATURES = set()
+
+
+def warn_unknown_dsl_fields(templates, source: str = "加载") -> dict:
+    """加载期计数告警：同一批统计签名只 log WARN 一次。"""
+    stats = dsl_unknown_field_stats(templates)
+    if not stats["templates_affected"]:
+        return stats
+    signature = (tuple(sorted(stats["fields"].items())),
+                 tuple(sorted(stats["functions"].items())),
+                 stats["templates_affected"])
+    if signature in _DSL_WARNED_SIGNATURES:
+        return stats
+    _DSL_WARNED_SIGNATURES.add(signature)
+    try:
+        from core.colors import log
+        top_fields = "、".join(
+            f"{k}×{v}" for k, v in
+            Counter(stats["fields"]).most_common(10))
+        top_funcs = "、".join(
+            f"{k}()×{v}" for k, v in
+            Counter(stats["functions"]).most_common(10))
+        detail = "；".join(x for x in (
+            f"未知字段 {top_fields}" if top_fields else "",
+            f"未知函数 {top_funcs}" if top_funcs else "") if x)
+        log("WARN", f"PoC DSL 覆盖缺口（{source}）："
+                    f"{stats['templates_affected']}/"
+                    f"{stats['templates_total']} 个模板用到不支持的"
+                    f" DSL 字段/函数，相关 matcher 恒不命中。{detail}")
+    except Exception:                       # noqa: BLE001
+        pass
+    return stats
+
+
 # ---------------- 加载 ----------------
 
 def _load_yaml(path):
@@ -421,6 +557,8 @@ def load_poc_dirs(dirs, index_file=None, use_index=True):
                 tpl["_source"] = os.path.relpath(path, d) if os.path.isabs(path) else path
                 templates.append(tpl)
                 seen.add(tpl["id"])
+    # 加载期覆盖标注：未知 DSL 字段/函数计数告警（只 WARN 一次）
+    warn_unknown_dsl_fields(templates, source="模板加载")
     return templates
 
 
@@ -509,6 +647,10 @@ class PocRunner:
         self.s = scanner
         self.templates = templates
         self.canary = canary
+        # 直构造（未经 load_poc_dirs）时也做一次未知 DSL 字段告警；
+        # 与加载期同一签名只 WARN 一次（见 warn_unknown_dsl_fields）
+        self.dsl_unknown_stats = warn_unknown_dsl_fields(
+            templates, source="PoC 运行器")
 
     # ---- 基础变量 ----
     def _base_vars(self, tpl, req_index=0):
@@ -827,14 +969,23 @@ class PocRunner:
         body = resp.text or ""
         header_blob = "\n".join(f"{k}: {v}" for k, v in resp.headers.items())
         raw_resp = f"HTTP/1.1 {resp.status_code}\n{header_blob}\n\n{body}"
+        # 真实耗时（秒，float）：_do_request 记录在 resp/state 上；
+        # 都没有时 0（未经本引擎发出的响应，如单测替身）。
+        durations = state.get("durations") or []
+        duration = getattr(resp, "_wvs_duration", None)
+        if duration is None:
+            duration = getattr(resp, "_wvs_elapsed", None)
+        if duration is None and durations:
+            duration = durations[-1]
+        duration = float(duration or 0)
         fields = {
             "status_code": resp.status_code,
             "body": body,
             "header": header_blob,
             "all_headers": header_blob,
             "content_length": len(resp.content or b""),
-            "duration": 0,
-            "response_time": 0,
+            "duration": duration,
+            "response_time": duration,
             "raw": raw_resp,
             "response": raw_resp,
             "request": "",
@@ -850,6 +1001,11 @@ class PocRunner:
             fields[f"all_headers_{i}"] = ph
             fields[f"status_code_{i}"] = prev.status_code
             fields[f"content_length_{i}"] = len(prev.content or b"")
+            prev_duration = getattr(prev, "_wvs_duration", None)
+            if prev_duration is None and i <= len(durations):
+                prev_duration = durations[i - 1]
+            fields[f"duration_{i}"] = float(prev_duration or 0)
+            fields[f"response_time_{i}"] = float(prev_duration or 0)
         return fields
 
     def _capped(self, n: int) -> int:
@@ -935,12 +1091,24 @@ class PocRunner:
             kwargs = {"headers": headers or None, "allow_redirects": allow_redirects}
             # 旧实现：非 POST 一律走 GET，PUT/PATCH/DELETE 模板被静默降级成 GET，
             # 既打不到真实方法，也会把「200 命中」误判成漏洞。
+            started = time.monotonic()
             if body is not None and method in ("POST", "PUT", "PATCH"):
                 r = self.s.request_method(method, url, data=body, **kwargs)
             else:
                 r = self.s.request_method(method, url, **kwargs)
+            elapsed = time.monotonic() - started
             if r is None:
                 continue
+            # 真实耗时（秒）供 DSL duration/response_time：此前恒 0，
+            # 时间型 matcher（duration > 5 之类）永远不命中。
+            # 优先用请求层记录的 _wvs_elapsed（不含本地处理），
+            # 没有时用本层墙钟。
+            duration = float(getattr(r, "_wvs_elapsed", None) or elapsed)
+            try:
+                r._wvs_duration = duration
+            except Exception:               # noqa: BLE001
+                pass
+            state.setdefault("durations", []).append(duration)
             if self._is_soft404(r):
                 try:
                     r._wvs_soft404 = True
@@ -967,7 +1135,8 @@ class PocRunner:
             return hits
 
         base = self._base_vars(tpl)
-        state = {"extracted": {}, "responses": [], "payload": {}}
+        state = {"extracted": {}, "responses": [], "payload": {},
+                 "durations": []}
         # 每个线程用自己的 Session：多线程跑模板时，共享 jar 会让 A 模板的
         # Set-Cookie 串进 B 模板的请求，也会互相清空对方刚拿到的会话。
         sess = self.s.thread_session()

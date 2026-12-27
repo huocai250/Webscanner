@@ -232,7 +232,7 @@ class PoCScanner(BaseScanner):
             mode = "prioritize"
         result = prefilter_templates(
             templates, list(getattr(self.ctx, "fingerprints", []) or []),
-            mode=mode)
+            mode=mode, ctx=self.ctx, scan_result=self.result)
         stats = result.stats
         log("INFO", f"PoC 指纹预筛选（{mode}）：保留 {stats['kept']} / "
                     f"跳过 {stats['skipped']}（指纹命中优先、通用保留）")

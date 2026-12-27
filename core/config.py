@@ -242,6 +242,14 @@ class ScanConfig:
     incremental_db: str | None = None   # 页面指纹库（启用增量扫描）
     incremental_near: int | None = None  # simhash 距离 <=N 视为未变
     fp_db: str | None = None            # 误报规则库（扫描后套用降级/抑制）
+    no_fp: bool = False                 # True=不套用误报库（默认套用默认库，存在时）
+    # ---- 防御侧16项：请求层/超时治理（默认与 scanner getattr 一致） ----
+    max_response_bytes: int = 5 * 1024 * 1024  # 响应体上限（0=不限），截断标注不完整
+    request_deadline: float = 0         # 单请求总截止秒（0=timeout*3）
+    retry_non_idempotent: bool = False  # POST/PATCH 默认不重试（防重复提交）
+    module_timeout: float = 0           # 单模块软超时秒（0=不限）
+    map_task_timeout: float = 0         # map 单任务软超时秒（0=不限）
+    block_circuit_threshold: int = 20   # 连续403/429熔断阈值（0=关）
     # ---- D/E 组：报告语言 / 交付 / Burp / 监控 / Webhook / YAML 规则 ----
     report_lang: str = "zh"             # 报告语言 zh/en（默认中文不变）
     delivery_out: str | None = None     # 交付包 zip 路径
@@ -383,6 +391,11 @@ _NUMERIC_RULES = {
     "proxy_max_failures": (0, 1000, False, "代理连续失败冷却阈值"),
     "proxy_cooldown": (0.0, 86400.0, False, "代理冷却秒数"),
     "monitor_runs": (1, 100000, False, "监控轮数上限"),
+    "max_response_bytes": (0, 1073741824, False, "响应体上限字节（0=不限）"),
+    "request_deadline": (0.0, 3600.0, False, "单请求总截止秒（0=timeout*3）"),
+    "module_timeout": (0.0, 86400.0, False, "单模块软超时秒（0=不限）"),
+    "map_task_timeout": (0.0, 86400.0, False, "map单任务软超时秒（0=不限）"),
+    "block_circuit_threshold": (0, 100000, False, "连续403/429熔断阈值（0=关）"),
 }
 _INT_FIELDS = frozenset(
     k for k, (lo, _hi, _open, _desc) in _NUMERIC_RULES.items()

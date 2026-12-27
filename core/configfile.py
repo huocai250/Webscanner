@@ -95,6 +95,7 @@ _MAP = {
     "incremental_db": (str, "incremental_db"),
     "incremental_near": (int, "incremental_near"),
     "fp_db": (str, "fp_db"),
+    "no_fp": (bool, "no_fp"),
     # D/E 组
     "report_lang": (str, "report_lang"),
     "lang": (str, "report_lang"),

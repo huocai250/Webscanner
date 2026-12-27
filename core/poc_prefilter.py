@@ -14,7 +14,10 @@ PoC 模板按指纹预筛选（优化项 2，纯函数，无网络）。
     无法排除其它产品藏在后面）时不误杀：全部保留。
 
 是否启用由调用方决定（modules/poc.py 看 config.poc_prefilter，
-默认 False，默认行为不变）。本模块不发任何请求、不读文件。
+默认 False，默认行为不变）。本模块不发任何请求、不读文件；
+仅在批量筛选时 log 一行覆盖标注（跳过 N/总数 + 原因分布），
+并可把统计挂到 ctx.prefilter_stats / result.prefilter_stats，
+避免「预筛选静默砍掉大半模板、报告却像全覆盖」。
 Author: 火柴 | GitHub: huocai250
 """
 from __future__ import annotations
@@ -278,6 +281,7 @@ class PrefilterDecision:
     priority: int               # 0 指纹命中 / 1 通用 / 2 其它产品
     reason: str
     matched_on: tuple = ()      # 命中的指纹名
+    reason_code: str = ""       # 机器可读原因分类（统计分布用）
 
 
 @dataclass
@@ -285,21 +289,42 @@ class PrefilterResult:
     kept: list = field(default_factory=list)        # 已按 priority 排序
     skipped: list = field(default_factory=list)     # 被跳过的模板
     decisions: list = field(default_factory=list)   # PrefilterDecision
+    mode: str = "strict"
 
     @property
     def stats(self) -> dict:
-        by_pri = {}
+        """覆盖统计：总数/保留/跳过 + 优先级分布 + 跳过原因分布。"""
+        by_pri, skipped_reasons, kept_reasons = {}, {}, {}
         for d in self.decisions:
             by_pri[d.priority] = by_pri.get(d.priority, 0) + 1
+            code = d.reason_code or d.reason
+            target = skipped_reasons if d.action == "skip" else kept_reasons
+            target[code] = target.get(code, 0) + 1
         return {"total": len(self.decisions), "kept": len(self.kept),
-                "skipped": len(self.skipped), "by_priority": by_pri}
+                "skipped": len(self.skipped), "by_priority": by_pri,
+                "mode": self.mode,
+                "skipped_reasons": skipped_reasons,
+                "kept_reasons": kept_reasons}
+
+    def summary(self) -> str:
+        """一行覆盖标注，如「预筛选跳过 12/100 模板（原因分布：…）」。"""
+        s = self.stats
+        reasons = "、".join(f"{k}×{v}" for k, v in
+                            sorted(s["skipped_reasons"].items(),
+                                   key=lambda kv: -kv[1]))
+        line = (f"指纹预筛选（{self.mode}）跳过 {s['skipped']}/"
+                f"{s['total']} 模板，保留 {s['kept']}")
+        if reasons:
+            line += f"（跳过原因分布：{reasons}）"
+        return line
 
 
 def classify_template(tpl, fingerprints, mode: str = "strict") -> PrefilterDecision:
     """判定单个模板在当前指纹下应跑还是跳过（纯函数）。"""
     entries = fingerprint_entries(fingerprints)
     if not entries:
-        return PrefilterDecision(tpl, "keep", 1, "无指纹，不误杀全保留")
+        return PrefilterDecision(tpl, "keep", 1, "无指纹，不误杀全保留",
+                                 reason_code="no_fingerprint")
     product_keys = _known_product_keys(tpl)
     tags = set(template_tags(tpl))
     info = (tpl or {}).get("info") or {}
@@ -323,9 +348,10 @@ def classify_template(tpl, fingerprints, mode: str = "strict") -> PrefilterDecis
         return PrefilterDecision(
             tpl, "keep", 0,
             f"指纹命中产品: {', '.join(sorted(set(matched)))}",
-            tuple(sorted(set(matched))))
+            tuple(sorted(set(matched))), reason_code="fingerprint_match")
     if not product_keys:
-        return PrefilterDecision(tpl, "keep", 1, "通用模板，无明确产品归属")
+        return PrefilterDecision(tpl, "keep", 1, "通用模板，无明确产品归属",
+                                 reason_code="generic")
     # 明确属于其它产品：只有存在强指纹时 strict 才跳过，
     # 只有弱指纹（Nginx/PHP…）时无法排除，保留但排最后。
     strong = [n for n, c in entries if not _is_weak(n, c)]
@@ -333,37 +359,76 @@ def classify_template(tpl, fingerprints, mode: str = "strict") -> PrefilterDecis
         return PrefilterDecision(
             tpl, "skip", 2,
             f"产品不匹配（模板产品 {sorted(product_keys)[:4]}，"
-            f"指纹 {strong}），strict 跳过")
-    reason = ("其它产品模板，prioritize 模式排最后保留"
-              if mode != "strict"
-              else "只有弱指纹，无法排除其它产品，保留排最后")
-    return PrefilterDecision(tpl, "keep", 2, reason)
+            f"指纹 {strong}），strict 跳过",
+            reason_code="product_mismatch")
+    if mode != "strict":
+        reason, code = "其它产品模板，prioritize 模式排最后保留", \
+            "other_product_prioritized"
+    else:
+        reason, code = "只有弱指纹，无法排除其它产品，保留排最后", \
+            "weak_fingerprint_only"
+    return PrefilterDecision(tpl, "keep", 2, reason, reason_code=code)
 
 
-def prefilter_templates(templates, fingerprints, mode: str = "strict") -> PrefilterResult:
+def _publish_stats(result: PrefilterResult, ctx=None, scan_result=None,
+                   emit_log: bool = True):
+    """覆盖标注落地：挂 ctx/result 的 prefilter_stats 并 log 一行。
+
+    调用方（modules/poc.py）传 ctx=self.ctx、scan_result=self.result
+    即可让报告侧拿到跳过数与原因分布；不传时至少 log 可见，
+    不静默砍模板。
+    """
+    stats = result.stats
+    for target in (ctx, scan_result):
+        if target is not None:
+            try:
+                target.prefilter_stats = stats
+            except Exception:               # noqa: BLE001
+                pass
+    if emit_log and stats["total"]:
+        try:
+            from core.colors import log
+            log("INFO", result.summary())
+        except Exception:                   # noqa: BLE001
+            pass
+    return result
+
+
+def prefilter_templates(templates, fingerprints, mode: str = "strict",
+                        ctx=None, scan_result=None,
+                        emit_log: bool = True) -> PrefilterResult:
     """批量预筛选。
 
     mode: "strict"（默认，明确不匹配的跳过）/ "prioritize"
     （全保留，只排序）/ "off"（原样返回）。
     kept 按 (priority, 原始顺序) 排序：指纹命中 > 通用 > 其它产品。
+    ctx/scan_result 可选：传入则把 stats 挂到其 prefilter_stats；
+    emit_log 默认 True，log 输出跳过数/总数与原因分布。
     """
     templates = list(templates or [])
     if mode == "off":
-        decisions = [PrefilterDecision(t, "keep", 1, "预筛选关闭")
+        decisions = [PrefilterDecision(t, "keep", 1, "预筛选关闭",
+                                       reason_code="prefilter_off")
                      for t in templates]
-        return PrefilterResult(kept=templates, skipped=[],
-                               decisions=decisions)
+        return _publish_stats(
+            PrefilterResult(kept=templates, skipped=[],
+                            decisions=decisions, mode=mode),
+            ctx, scan_result, emit_log)
     if mode not in ("strict", "prioritize"):
         raise ValueError(f"未知预筛选模式: {mode!r}（strict/prioritize/off）")
     decisions = [classify_template(t, fingerprints, mode) for t in templates]
     kept_idx = [i for i, d in enumerate(decisions) if d.action == "keep"]
     kept_idx.sort(key=lambda i: (decisions[i].priority, i))
-    return PrefilterResult(
-        kept=[templates[i] for i in kept_idx],
-        skipped=[d.template for d in decisions if d.action == "skip"],
-        decisions=decisions)
+    return _publish_stats(
+        PrefilterResult(
+            kept=[templates[i] for i in kept_idx],
+            skipped=[d.template for d in decisions if d.action == "skip"],
+            decisions=decisions, mode=mode),
+        ctx, scan_result, emit_log)
 
 
-def select_templates(templates, fingerprints, mode: str = "strict") -> list:
-    """只要保留列表时的便捷入口。"""
-    return prefilter_templates(templates, fingerprints, mode).kept
+def select_templates(templates, fingerprints, mode: str = "strict",
+                     ctx=None, scan_result=None) -> list:
+    """只要保留列表时的便捷入口（统计仍挂 ctx/result 并 log）。"""
+    return prefilter_templates(templates, fingerprints, mode,
+                               ctx=ctx, scan_result=scan_result).kept

@@ -118,7 +118,7 @@ def _checkpoint_restore(store, scan_id, ctx, result):
         if result.add(d["category"], d.get("severity", "INFO"),
                       d.get("detail", ""), evidence=d.get("evidence", ""),
                       url=d.get("url", ""),
-                      confidence=d.get("confidence", "确认"),
+                      confidence=d.get("confidence") or None,
                       http_request=http.get("request", ""),
                       http_response=http.get("response", "")):
             restored += 1
@@ -194,12 +194,22 @@ def _burp_merge_issues(cfg, result):
 
 
 def _apply_false_positives(cfg, result):
-    """--fp-db：套用误报规则（同类降级 / 精确抑制）。"""
-    fp_db = getattr(cfg, "fp_db", None)
-    if not fp_db:
+    """套用误报规则（同类降级 / 精确抑制）。
+
+    默认套用：fp_db 未显式指定时用 default_path()（存在才套，
+    不存在静默跳过）；--no-fp / cfg.no_fp 关闭；显式 --fp-db
+    指向不存在的库仍警告（多半是路径写错，不能静默）。
+    """
+    if getattr(cfg, "no_fp", False):
         return
     import os
-    if not os.path.exists(fp_db):
+    fp_db = getattr(cfg, "fp_db", None)
+    if not fp_db:
+        from core.false_positive import default_path
+        fp_db = default_path()
+        if not os.path.exists(fp_db):
+            return
+    elif not os.path.exists(fp_db):
         log("WARN", f"误报规则库不存在，跳过套用: {fp_db}")
         return
     try:
@@ -251,7 +261,15 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
             log("INFO", f"▶ 模块 [{i}/{total}]: {Colors.BOLD}{cn}{Colors.RESET}")
         try:
             started = time.time()
-            cls(ctx).run()
+            _mod = cls(ctx)
+            _mt = float(getattr(cfg, "module_timeout", 0) or 0)
+            if _mt > 0:
+                from core.scanner import run_with_deadline
+                _done, _ = run_with_deadline(_mod.run, _mt, name=name, ctx=ctx)
+                if not _done:
+                    log("WARN", f"模块 [{cn}] 软超时 {_mt}s 已放弃等待，覆盖不完整")
+            else:
+                _mod.run()
             cost = time.time() - started
             if verbose:
                 log("INFO", f"✔ 完成 [{cn}] 用时 {cost:.1f}s"
@@ -299,6 +317,12 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
     else:
         interrupted = False
 
+    # Burp issues 先并入，再套误报规则，最后才组装攻击链：
+    # 链（run_pivots/build_chains）只吃误报过滤后保留的发现，
+    # 被抑制/降级的发现不再触发 pivot 或拼进链里。
+    _burp_merge_issues(cfg, result)
+    _apply_false_positives(cfg, result)
+
     # 攻击链：先按发现补跑后续模块，再汇总成链
     if getattr(cfg, "chains", True):
         try:
@@ -312,8 +336,6 @@ def run_scan(cfg: ScanConfig, progress=None, verbose=True) -> ScanResult:
         except Exception as e:                    # noqa: BLE001
             log("WARN", f"攻击链组装失败: {e}")
 
-    _burp_merge_issues(cfg, result)
-    _apply_false_positives(cfg, result)
     _checkpoint_save(ck_store, ck_id, ctx, result)
     if ck_store is not None:
         try:

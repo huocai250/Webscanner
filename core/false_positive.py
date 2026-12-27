@@ -55,19 +55,54 @@ DOWNGRADE = {"CRITICAL": "HIGH", "HIGH": "MEDIUM", "MEDIUM": "LOW",
              "LOW": "INFO", "INFO": "INFO"}
 
 _NUMBERS = re.compile(r"\d+(?:\.\d+)?")
-_URLS = re.compile(r"https?://\S+|/\S*")
-_QUOTED = re.compile(r"['\"`][^'\"`]{1,80}['\"`]")
+# 路径：完整 URL 或以 / 开头的路径（前须是空白/引号/冒号/括号等边界，
+# 避免把 a/b、日期 2026/01 这类斜杠误当路径）
+_PATHS = re.compile(
+    r"https?://[^\s/'\"`]+(/[^\s'\"`]*)?"
+    r"|(?<=[\s'\"`:：(（\[])\/[^\s'\"`]*"
+    r"|^\/[^\s'\"`]*")
+# 引号 payload 抹掉，但引号里是路径时保留其结构（见 _path_template）
+_QUOTED = re.compile(r"['\"`](?!/)[^'\"`]{1,80}['\"`]")
 _SPACES = re.compile(r"\s+")
+_EXT = re.compile(r"(\.[A-Za-z0-9]{1,10})$")
+
+DEFAULT_TTL_DAYS = 90          # 规则默认 90 天过期，过期不套用
+
+
+def _path_template(path: str) -> str:
+    """路径结构模板：保留第一段与扩展名，其余段折叠。
+
+    /backup1.zip 与 /backup2.zip -> /backup0.zip（数字随后抹 0）同类；
+    /admin 与 /backup 不同；/admin/users/1 与 /admin/roles/2
+    -> /admin/* 同类；/files/a.zip 与 /files/b.txt 扩展名不同。
+    不再把全部路径抹成 /*，避免一类误报连坐无关路径。
+    """
+    path = str(path or "").split("?")[0].split("#")[0]
+    segments = [seg for seg in path.split("/") if seg]
+    if not segments:
+        return "/"
+    first = segments[0]
+    if len(segments) == 1:
+        return "/" + first
+    match = _EXT.search(segments[-1])
+    return f"/{first}/*{match.group(1) if match else ''}"
 
 
 def detail_template(detail: str) -> str:
-    """描述模板：抹掉 URL/引号 payload/数字，得到「同类」判定键。
+    """描述模板：路径保留第一段/扩展名结构，抹引号 payload/数字。
 
-    「路径 /a1.zip 可访问 (200, 1234 字节)」与「路径 /b2.zip 可
-    访问 (200, 987 字节)」模板相同——正是同类误报的典型形态。
+    「路径 /backup1.zip 可访问 (200, 1234 字节)」与「路径
+    /backup2.zip 可访问 (200, 987 字节)」模板相同；「/admin
+    可访问」与「/backup 可访问」模板不同，不再同类连坐。
     """
     text = str(detail or "")
-    text = _URLS.sub("/*", text)
+
+    def _sub_path(match):
+        path = match.group(1) if match.group(1) is not None \
+            else match.group(0)
+        return _path_template(path or "/")
+
+    text = _PATHS.sub(_sub_path, text)
     text = _QUOTED.sub("'/*'", text)
     text = _NUMBERS.sub("0", text)
     return _SPACES.sub(" ", text).strip().lower()
@@ -109,6 +144,12 @@ class FPRule:
     reason: str = ""
     created_at: float = 0.0
     hits: int = 0
+    expires_at: float = 0.0        # 0/None = 不过期（旧库迁移后回填）
+    last_hit_at: float = 0.0
+
+    def is_expired(self, now: float = None) -> bool:
+        return bool(self.expires_at) and \
+            self.expires_at <= (time.time() if now is None else now)
 
     def match(self, finding) -> Optional[str]:
         """返回 'suppress'（精确命中）/ 'downgrade'（同类命中）/ None。"""
@@ -137,7 +178,8 @@ class FPRule:
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in (
             "id", "scope", "category", "detail", "detail_template", "url",
-            "host", "fingerprint", "reason", "created_at", "hits")}
+            "host", "fingerprint", "reason", "created_at", "hits",
+            "expires_at", "last_hit_at")}
 
 
 SCHEMA = """
@@ -153,6 +195,8 @@ CREATE TABLE IF NOT EXISTS fp_rules (
     reason TEXT,
     created_at REAL NOT NULL,
     hits INTEGER NOT NULL DEFAULT 0,
+    expires_at REAL,
+    last_hit_at REAL,
     UNIQUE(scope, category, detail, url)
 );
 CREATE INDEX IF NOT EXISTS idx_fp_category ON fp_rules(category);
@@ -171,8 +215,36 @@ class FalsePositiveStore:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
-        self.conn.commit()
         self._lock = threading.RLock()
+        self._migrate()
+        self.conn.commit()
+
+    def _migrate(self):
+        """旧库兼容：补 expires_at/last_hit_at 列并回填。
+
+        旧规则无过期时间时按 created_at + 90 天回填（已超龄的
+        旧规则随即过期、不再套用）；detail_template 按新结构
+        规则重算，避免旧模板（全部路径抹 /*）继续连坐。
+        """
+        cols = {r[1] for r in
+                self.conn.execute("PRAGMA table_info(fp_rules)")}
+        if "expires_at" not in cols:
+            self.conn.execute(
+                "ALTER TABLE fp_rules ADD COLUMN expires_at REAL")
+        if "last_hit_at" not in cols:
+            self.conn.execute(
+                "ALTER TABLE fp_rules ADD COLUMN last_hit_at REAL")
+        self.conn.execute(
+            "UPDATE fp_rules SET expires_at = created_at + ?"
+            " WHERE expires_at IS NULL",
+            (DEFAULT_TTL_DAYS * 86400,))
+        for row in self.conn.execute(
+                "SELECT id, detail, detail_template FROM fp_rules"):
+            template = detail_template(row[1] or "")
+            if template != (row[2] or ""):
+                self.conn.execute(
+                    "UPDATE fp_rules SET detail_template=? WHERE id=?",
+                    (template, row[0]))
 
     def close(self):
         with self._lock:
@@ -190,10 +262,21 @@ class FalsePositiveStore:
 
     # ---- 标记 / 撤销 -------------------------------------------------
     def mark(self, finding, *, reason: str = "",
-             scope: str = "category_detail") -> FPRule:
-        """把一条发现标记为误报并落规则（重复标记更新原因/作用域）。"""
+             scope: str = "category_detail",
+             confirm_category: bool = False,
+             ttl_days: float = DEFAULT_TTL_DAYS) -> FPRule:
+        """把一条发现标记为误报并落规则（重复标记更新原因并续期）。
+
+        scope="category" 会降级整类发现，须显式 confirm_category=True
+        二次确认，否则报错——防手滑把整类真漏洞压下去。
+        ttl_days=None 表示永不过期；默认 90 天。
+        """
         if scope not in SCOPES:
             raise ValueError(f"未知作用域: {scope!r}（应为 {SCOPES}）")
+        if scope == "category" and not confirm_category:
+            raise ValueError(
+                "scope=category 会降级整类发现，须二次确认"
+                "（confirm_category=True / CLI --fp-confirm-category）")
         category, detail, url = finding_key(finding)
         if not category:
             raise ValueError("发现缺少 category，无法标记误报")
@@ -201,17 +284,22 @@ class FalsePositiveStore:
             id=None, scope=scope, category=category, detail=detail,
             detail_template=detail_template(detail), url=url,
             host=host_of(url), fingerprint=fingerprint(finding),
-            reason=str(reason or ""), created_at=time.time())
+            reason=str(reason or ""), created_at=time.time(),
+            expires_at=(time.time() + ttl_days * 86400
+                        if ttl_days else 0.0))
         with self._lock:
             self.conn.execute(
                 "INSERT INTO fp_rules(scope,category,detail,detail_template,"
-                "url,host,fingerprint,reason,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?)"
+                "url,host,fingerprint,reason,created_at,expires_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(scope,category,detail,url) DO UPDATE SET"
-                " reason=excluded.reason",
+                " reason=excluded.reason,"
+                " detail_template=excluded.detail_template,"
+                " expires_at=excluded.expires_at",
                 (rule.scope, rule.category, rule.detail,
                  rule.detail_template, rule.url, rule.host,
-                 rule.fingerprint, rule.reason, rule.created_at))
+                 rule.fingerprint, rule.reason, rule.created_at,
+                 rule.expires_at or None))
             self.conn.commit()
             row = self.conn.execute(
                 "SELECT id FROM fp_rules WHERE scope=? AND category=?"
@@ -241,13 +329,17 @@ class FalsePositiveStore:
             detail=r["detail"] or "", detail_template=r["detail_template"] or "",
             url=r["url"] or "", host=r["host"] or "",
             fingerprint=r["fingerprint"] or "", reason=r["reason"] or "",
-            created_at=r["created_at"], hits=r["hits"]) for r in rows]
+            created_at=r["created_at"], hits=r["hits"],
+            expires_at=r["expires_at"] or 0.0,
+            last_hit_at=r["last_hit_at"] or 0.0) for r in rows]
 
     # ---- 套用 --------------------------------------------------------
     def verdict(self, finding, rules: list = None):
         """单条判定：返回 (action|None, rule|None)。抑制优先于降级。"""
         downgrade_rule = None
         for rule in (rules if rules is not None else self.rules()):
+            if rule.is_expired():
+                continue                    # 过期规则不套用
             action = rule.match(finding)
             if action == "suppress":
                 return "suppress", rule
@@ -297,6 +389,7 @@ class FalsePositiveStore:
                 "detail": str(_field(finding, "detail") or ""),
                 "url": str(_field(finding, "url") or ""),
                 "rule_id": rule.id, "reason": rule.reason,
+                "hit_at": time.time(),
             })
             if action == "downgrade":
                 self._downgrade_in_place(finding, rule)
@@ -304,25 +397,39 @@ class FalsePositiveStore:
             # suppress：不进 kept
         if hit_ids:
             with self._lock:
+                now = time.time()
                 self.conn.executemany(
-                    "UPDATE fp_rules SET hits=hits+1 WHERE id=?",
-                    [(i,) for i in hit_ids if i is not None])
+                    "UPDATE fp_rules SET hits=hits+1, last_hit_at=?"
+                    " WHERE id=?",
+                    [(now, i) for i in hit_ids if i is not None])
                 self.conn.commit()
         return kept, affected
 
     def apply_to_result(self, result, *, downgrade: bool = True) -> dict:
-        """套用到 ScanResult（原地过滤 findings 并重建去重集）。"""
+        """套用到 ScanResult（原地过滤 findings，审计落 result）。
+
+        _seen 取原集与保留发现键的并集：续跑基线（--resume 载入的
+        历史键）与被抑制条目的键都不能丢，否则后续模块/续跑会把
+        已知/已抑制发现重新报出来。
+        """
         kept, affected = self.apply(list(result.findings),
                                     downgrade=downgrade)
         result.findings = kept
         if hasattr(result, "_seen"):
-            result._seen = {f.key() for f in kept if hasattr(f, "key")}
+            result._seen = set(result._seen) | \
+                {f.key() for f in kept if hasattr(f, "key")}
+        audit = getattr(result, "false_positive_audit", None)
+        if isinstance(audit, list):
+            audit.extend(affected)
+        else:
+            result.false_positive_audit = list(affected)
         return {
             "suppressed": sum(1 for a in affected
                               if a["action"] == "suppress"),
             "downgraded": sum(1 for a in affected
                               if a["action"] == "downgrade"),
             "affected": affected,
+            "audit": affected,
         }
 
 
@@ -353,6 +460,7 @@ def select_finding(findings: list, selector) -> Optional[int]:
 
 def mark_fp_in_report(report_path: str, selector, store: FalsePositiveStore,
                       *, reason: str = "", scope: str = "category_detail",
+                      confirm_category: bool = False,
                       write_back: bool = True) -> dict:
     """在 JSON 报告里定位发现、落规则，并把同类降级写回报告。
 
@@ -367,7 +475,8 @@ def mark_fp_in_report(report_path: str, selector, store: FalsePositiveStore,
     index = select_finding(findings, selector)
     if index is None:
         raise ValueError(f"未找到匹配 {selector!r} 的发现")
-    rule = store.mark(findings[index], reason=reason, scope=scope)
+    rule = store.mark(findings[index], reason=reason, scope=scope,
+                      confirm_category=confirm_category)
     kept, affected = store.apply(findings)
     if write_back:
         report["findings"] = kept
@@ -409,6 +518,12 @@ def add_mark_fp_arguments(parser) -> None:
     group.add_argument("--fp-scope", choices=SCOPES,
                        default="category_detail",
                        help="规则作用域（默认 category_detail 同类降级）")
+    group.add_argument("--fp-confirm-category", action="store_true",
+                       help="二次确认 --fp-scope category（整类降级）；"
+                            "未给此标志时 category 作用域直接报错")
+    group.add_argument("--no-fp", action="store_true",
+                       help="扫描时不套用误报规则库（默认套用"
+                            f" {default_path()}，存在时）")
     group.add_argument("--list-fp", action="store_true",
                        help="列出误报规则库后退出")
     group.add_argument("--unmark-fp", metavar="RULE_ID", type=int,
@@ -434,8 +549,10 @@ def handle_mark_fp_args(args, *, out=print) -> int:
             if not rules:
                 out("误报规则库为空")
             for rule in rules:
+                state = "已过期" if rule.is_expired() else "有效"
                 out(f"#{rule.id} [{rule.scope}] {rule.category} "
                     f"{rule.detail} @ {rule.url} 命中 {rule.hits} 次"
+                    f" [{state}]"
                     + (f"（{rule.reason}）" if rule.reason else ""))
             return 0
         if unmark is not None:
@@ -446,11 +563,17 @@ def handle_mark_fp_args(args, *, out=print) -> int:
         if not report_path:
             out("--mark-fp 需要配合 --fp-report <报告JSON>")
             return 2
+        scope = getattr(args, "fp_scope", "category_detail") \
+            or "category_detail"
+        confirm = bool(getattr(args, "fp_confirm_category", False))
+        if scope == "category" and not confirm:
+            out("--fp-scope category 会降级整类发现，须加"
+                " --fp-confirm-category 二次确认")
+            return 2
         outcome = mark_fp_in_report(
             report_path, mark, store,
             reason=getattr(args, "fp_reason", "") or "",
-            scope=getattr(args, "fp_scope", "category_detail")
-            or "category_detail")
+            scope=scope, confirm_category=confirm)
         rule = outcome["rule"]
         out(f"已标记误报：规则 #{rule['id']} [{rule['scope']}] "
             f"{rule['category']} {rule['detail']}")
@@ -465,5 +588,5 @@ __all__ = [
     "FalsePositiveStore", "FPRule", "detail_template", "fingerprint",
     "finding_key", "host_of", "select_finding", "mark_fp_in_report",
     "default_path", "add_mark_fp_arguments", "handle_mark_fp_args",
-    "SCOPES", "DOWNGRADE",
+    "SCOPES", "DOWNGRADE", "DEFAULT_TTL_DAYS",
 ]

@@ -139,6 +139,14 @@ def build_config(args, target: str) -> ScanConfig:
     ov("incremental_db", getattr(args, "incremental_db", None))
     ov("incremental_near", getattr(args, "incremental_near", None))
     ov("fp_db", getattr(args, "fp_db", None))
+    ov("max_response_bytes", getattr(args, "max_response_bytes", None))
+    ov("request_deadline", getattr(args, "request_deadline", None))
+    ov("module_timeout", getattr(args, "module_timeout", None))
+    ov("block_circuit_threshold", getattr(args, "block_circuit_threshold", None))
+    if getattr(args, "retry_non_idempotent", False):
+        cfg.retry_non_idempotent = True
+    if getattr(args, "no_fp", False):
+        cfg.no_fp = True
     if getattr(args, "crtsh", None) is False:
         cfg.crtsh_enabled = False
     if getattr(args, "yaml_rules", None):

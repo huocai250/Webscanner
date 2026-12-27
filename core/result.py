@@ -3,6 +3,7 @@
 Author: 火柴 | GitHub: huocai250
 v4.0: 增加自动去重、风险评分、置信度字段
 """
+import re
 import threading
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -43,17 +44,64 @@ INFO_CATEGORIES = set(_INFO_CATEGORIES)
 # 单类别在总分中的上限
 PER_CATEGORY_CAP = 30
 
+CONFIDENCE_RANK = {"信息": 0, "疑似": 1, "确认": 2}
+
+# 置信度推断关键词（清单 3）：强确认信号优先于疑似信号；
+# 疑似信号优先于「evidence 里有状态码」——版本/指纹类即使响应
+# 200 也只是单签名命中，不能当确认。
+_CONFIRM_KEYWORDS = ("回连", "oob", "双轮", "复现", "已验证", "确认")
+_SUSPECT_KEYWORDS = ("版本", "指纹", "签名", "banner", "疑似", "可能",
+                     "推断", "待确认", "未确认", "version",
+                     "fingerprint", "signature", "suspected", "possibly")
+_EVIDENCE_KEYWORDS = ("状态码", "响应", "回显", "response", "status",
+                      "sql syntax", "syntax error", "exception", "traceback",
+                      "报错信息", "错误信息")
+_STATUS_CODE = re.compile(r"\b[1-5]\d\d\b|http/\d", re.IGNORECASE)
+
+
+def infer_confidence(category: str = "", detail: str = "",
+                     evidence: str = "", severity: str | None = None) -> str:
+    """未显式传 confidence 时按证据推断（保守：默认疑似）。
+
+    - INFO 等级 -> 信息；
+    - 含回连/OOB/双轮/复现/已验证/确认 -> 确认（待确认/未确认不算）；
+    - 含版本/指纹/签名/banner/疑似/可能/推断 -> 疑似（单签名）；
+    - evidence 非空且含具体响应证据（状态码/响应/回显）-> 确认；
+    - 其余 -> 疑似。
+    """
+    if severity and str(severity).upper() == "INFO":
+        return "信息"
+    text = " ".join(str(x or "") for x in (category, detail, evidence)).lower()
+    # 「待确认/未确认」含「确认」子串，先摘掉再判强确认
+    confirm_text = text
+    for phrase in ("待确认", "未确认", "无法确认", "不能确认", "尚未确认"):
+        confirm_text = confirm_text.replace(phrase, "")
+    if any(k in confirm_text for k in _CONFIRM_KEYWORDS):
+        return "确认"
+    if any(k in text for k in _SUSPECT_KEYWORDS):
+        return "疑似"
+    ev = str(evidence or "")
+    if ev.strip() and (any(k in ev.lower() for k in _EVIDENCE_KEYWORDS)
+                       or _STATUS_CODE.search(ev)):
+        return "确认"
+    return "疑似"
+
 
 class Finding:
     def __init__(self, category: str, severity: str, detail: str,
-                 evidence: str = "", url: str = "", confidence: str = "确认",
-                 http_request: str = "", http_response: str = ""):
+                 evidence: str = "", url: str = "",
+                 confidence: str | None = None,
+                 http_request: str = "", http_response: str = "",
+                 tag: str | None = None):
         self.category = _normalize(category)
         self.severity = severity.upper()
         self.detail = detail
         self.evidence = evidence
         self.url = url
-        self.confidence = confidence          # 确认 / 疑似 / 信息
+        # 确认 / 疑似 / 信息；None（未显式传入）时按证据推断
+        self.confidence = confidence or infer_confidence(
+            self.category, detail, evidence, severity)
+        self.tag = tag
         # v14.2：触发该发现的原始请求/响应（可直接贴进 Repeater 复现）
         self.http_request = http_request or ""
         self.http_response = http_response or ""
@@ -92,13 +140,16 @@ class ScanResult:
         self.findings: List[Finding] = []
         self._seen = set()
         self._tagged: Dict[str, str] = {}      # 语义标签 -> 已记录的最高等级
+        self._tagged_findings: Dict[str, Finding] = {}  # 标签 -> 该等级的发现
+        self.false_positive_audit: list = []   # 误报套用审计（core.false_positive 写）
         self._lock = threading.Lock()
         self.request_count = 0                # 统计发出的请求数
         self.chains: List[Dict] = []          # 攻击链（v13）
         self.error: Optional[str] = None      # 批量扫描单目标失败原因
 
     def add(self, category: str, severity: str, detail: str,
-            evidence: str = "", url: str = "", confidence: str = "确认",
+            evidence: str = "", url: str = "",
+            confidence: str | None = None,
             tag: str | None = None, http_request: str = "",
             http_response: str = "") -> bool:
         """添加一条发现；重复项自动忽略。返回是否新增。
@@ -112,18 +163,28 @@ class ScanResult:
                 self.suppressed += 1
             return False
         finding = Finding(category, severity, detail, evidence, url, confidence,
-                          http_request, http_response)
+                          http_request, http_response, tag=tag)
         with self._lock:
             key = finding.key()
             if key in self._seen:
                 return False
             if tag:
+                prev = self._tagged_findings.get(tag)
                 prev_sev = self._tagged.get(tag)
+                if prev is not None and (prev_sev is None or
+                        SEVERITY_WEIGHT.get(prev.severity, 0) >
+                        SEVERITY_WEIGHT.get(prev_sev, 0)):
+                    prev_sev = prev.severity
                 if prev_sev is not None and \
                         SEVERITY_WEIGHT.get(finding.severity, 0) <= \
                         SEVERITY_WEIGHT.get(prev_sev, 0):
                     return False
+                # 低等级先入、高等级后入：移除旧低等级，只留最高
+                # （旧 key 留在 _seen 里，防同一条低等级被重新加回）
+                if prev is not None and prev in self.findings:
+                    self.findings.remove(prev)
                 self._tagged[tag] = finding.severity
+                self._tagged_findings[tag] = finding
             self._seen.add(key)
             self.findings.append(finding)
         return True
@@ -202,6 +263,19 @@ class ScanResult:
                 g["count"] += 1
                 if f.url and f.url not in g["urls"]:
                     g["urls"].append(f.url)
+                # 聚合置信度取最高（确认>疑似>信息），evidence/http
+                # 跟随最高置信那条；同级时首条证据为空才补
+                if CONFIDENCE_RANK.get(f.confidence, 0) > \
+                        CONFIDENCE_RANK.get(g["confidence"], 0):
+                    g["confidence"] = f.confidence
+                    g["evidence"] = f.evidence
+                    g["http_request"] = f.http_request
+                    g["http_response"] = f.http_response
+                elif not g["evidence"] and f.evidence:
+                    g["evidence"] = f.evidence
+                    if not g["http_request"]:
+                        g["http_request"] = f.http_request
+                        g["http_response"] = f.http_response
         order = {s: i for i, s in enumerate(self.SEVERITY_ORDER)}
         return sorted(groups.values(),
                       key=lambda g: (order.get(g["severity"], 9),
@@ -211,12 +285,42 @@ class ScanResult:
         """把另一个结果并入当前对象（GUI 多目标顺序扫描用）。"""
         if other is None:
             return
-        for f in other.findings:
-            with self._lock:
+        with self._lock:
+            for f in other.findings:
                 if f.key() in self._seen:
                     continue
+                tag = getattr(f, "tag", None)
+                if tag:
+                    prev = self._tagged_findings.get(tag)
+                    prev_sev = self._tagged.get(tag)
+                    if prev is not None and (prev_sev is None or
+                            SEVERITY_WEIGHT.get(prev.severity, 0) >
+                            SEVERITY_WEIGHT.get(prev_sev, 0)):
+                        prev_sev = prev.severity
+                    if prev_sev is not None and \
+                            SEVERITY_WEIGHT.get(f.severity, 0) <= \
+                            SEVERITY_WEIGHT.get(prev_sev, 0):
+                        continue
+                    if prev is not None and prev in self.findings:
+                        self.findings.remove(prev)
+                    self._tagged[tag] = f.severity
+                    self._tagged_findings[tag] = f
                 self._seen.add(f.key())
                 self.findings.append(f)
+            # 同步 tagged：对方标签的最高等级即使其发现已被去重/
+            # 抑制，也要带过来，防 merge 后同 tag 低等级重新入账
+            for tag, sev in (getattr(other, "_tagged", {}) or {}).items():
+                cur = self._tagged.get(tag)
+                if cur is None or SEVERITY_WEIGHT.get(sev, 0) > \
+                        SEVERITY_WEIGHT.get(cur, 0):
+                    self._tagged[tag] = sev
+                    other_f = (getattr(other, "_tagged_findings", {})
+                               or {}).get(tag)
+                    if other_f is not None and other_f in self.findings:
+                        self._tagged_findings[tag] = other_f
+            audit = getattr(other, "false_positive_audit", None)
+            if audit:
+                self.false_positive_audit.extend(audit)
         self.request_count += getattr(other, "request_count", 0)
         self.suppressed += getattr(other, "suppressed", 0)
         for chain in getattr(other, "chains", []) or []:
@@ -247,3 +351,8 @@ class ScanResult:
         end = self.end_time or datetime.now()
         delta = end - self.start_time
         return f"{delta.total_seconds():.1f}s"
+
+
+__all__ = ["Finding", "ScanResult", "infer_confidence", "CONFIDENCE_RANK",
+           "CONFIDENCE_FACTOR", "SEVERITY_WEIGHT", "INFO_CATEGORIES",
+           "INFO_CATEGORY_FACTOR", "PER_CATEGORY_CAP"]

@@ -86,17 +86,17 @@ def test_result_dedup():
 def test_risk_score_and_grade():
     r = ScanResult("t")
     assert r.risk_score() == 0 and r.risk_grade() == "良好"
-    r.add("SQL 注入", "CRITICAL", "x")
-    r.add("XSS", "HIGH", "y")
+    r.add("SQL 注入", "CRITICAL", "x", confidence="确认")
+    r.add("XSS", "HIGH", "y", confidence="确认")
     assert r.risk_score() == 25 + 12 == 37
     assert r.risk_grade() == "高危"
     # 同一类别重复叠加被 PER_CATEGORY_CAP 限制，避免单个模块刷爆总分
     for i in range(20):
-        r.add("SQL 注入", "CRITICAL", f"重复{i}")
+        r.add("SQL 注入", "CRITICAL", f"重复{i}", confidence="确认")
     assert r.risk_score() == 30 + 12
     # 总分封顶 100
     for i in range(10):
-        r.add(f"虚构类别{i}", "CRITICAL", f"c{i}")
+        r.add(f"虚构类别{i}", "CRITICAL", f"c{i}", confidence="确认")
     assert r.risk_score() == 100
     assert r.risk_grade() == "严重"
 
@@ -536,7 +536,7 @@ def test_tag_dedup_keeps_higher_severity():
     assert r.add("安全头缺失", "LOW", "缺 X", tag="hdr:x-frame-options") is True
     assert r.add("安全头缺失", "MEDIUM", "缺 X（更准）", tag="hdr:x-frame-options") is True
     assert r.add("安全头缺失", "LOW", "缺 X（噪音）", tag="hdr:x-frame-options") is False
-    assert len(r.findings) == 2
+    assert len(r.findings) == 1  # 防御16项：同tag只留最高等级
 
 
 def test_info_category_discount():

@@ -13,6 +13,16 @@
   spa-trap   捕获式 SPA：任意路径 200 返回同一壳（含 49/Error/MySQL 字样），
              测软 404 / 敏感文件签名误报
   mixed      混合站：一个真 XSS + 陷阱文章 + 安全搜索，测混合精度
+  soft404    软 404 陷阱：未知路径 200 返回友好「页面不存在」页（含诱饵
+             字样、转义反射），敏感路径也走软 404，预期零相关发现
+  waf-block  WAF 拦截页陷阱：探针特征/敏感路径一律 403 拦截页（含
+             SQL/Error 诱饵文案），正常页转义反射，预期零相关发现
+  docs-trap  文档页陷阱：教程文档含 DB_PASSWORD 示例/{{7*7}}/DEBUG
+             代码块与 /api/ 端点说明，但无真实规范/凭据，预期零发现
+  spa-fallback SPA history 兜底：页面路由回壳、/api/ 与敏感文件真 404，
+             壳内 script 含 /api/ 路由，预期零相关发现
+  jitter     时延抖动：真 XSS + 参数化查询，每请求按 URL 哈希确定性
+             抖动 0~120ms，测时间型误报与检出稳定性
 
 也可复用外部靶场（只读导入，不修改它）:
   python tools/regression.py --lab-dir ~/workspace/webscanner-lab
@@ -39,9 +49,20 @@
   python tools/regression.py --out /tmp/reg  # 输出目录（默认 regression-out）
   python tools/regression.py --list
   python tools/regression.py --min-recall 0.8 --max-fp 0   # 门禁，超标退出 1
+  python tools/regression.py --ci-gate "recall>=0.8,fp_rate<=0.05,fp<=0"
+  python tools/regression.py --ci-gate    # 缺省门槛 recall>=0.8,fp_rate<=0.05
+  # --ci-gate 可重复、逗号分隔；指标 recall/fp_rate/precision/fp/fn/tp/
+  # negative_fp_scenarios/requests/elapsed，运算符 >= <= > < == !=；
+  # 任一不达标退出 1，表达式非法退出 2。旧 --min-recall/--max-fp 保留。
+
+按模块 FP/FN：预期可显式标 module，FP 按发现类别映射到产出模块
+（CATEGORY_MODULE，如 SQL 注入->sqli、文件暴露->sensitive；SSTI 由
+xss 模块产出）。模块 FP 率分母为其参与场景的负例面之和（每模块
+面对同一诱饵面），FN 率 = FN/(TP+FN)。
 Author: 火柴 | GitHub: huocai250
 """
 import argparse
+import hashlib
 import html
 import importlib.util
 import json
@@ -68,6 +89,16 @@ RELEVANT_CATEGORIES = frozenset({
 
 DEFAULT_MODULES = ("crawler", "sqli", "xss", "misconfig", "sensitive")
 
+# 发现类别 -> 产出模块（按模块 FP/FN 归属；预期可用 module 显式覆盖）
+CATEGORY_MODULE = {
+    "SQL 注入": "sqli", "XSS": "xss", "SSTI": "xss", "表达式注入": "xss",
+    "文件暴露": "sensitive", "敏感信息泄露": "sensitive",
+    "源码泄露": "sensitive", "备份文件暴露": "backupfiles",
+    "目录枚举": "dirbust", "信息泄露": "misconfig",
+    "API 文档": "apidocs", "API 规范": "apispec",
+    "越权": "authz", "越权访问": "authz", "调试端点": "debugendpoints",
+}
+
 
 # ------------------------------------------------------------------ 模型
 @dataclass(frozen=True)
@@ -78,6 +109,11 @@ class Expectation:
     needles: tuple = ()
     url_contains: str = ""
     category: str = ""
+    module: str = ""               # 归属模块（空则按类别映射推断）
+
+    @property
+    def owner_module(self) -> str:
+        return self.module or CATEGORY_MODULE.get(self.category, "unknown")
 
     def matches(self, finding) -> bool:
         if self.category and finding.get("category") != self.category:
@@ -255,9 +291,159 @@ def _route_mixed(path, params):
     return None
 
 
+def _route_soft404(path, params):
+    """软 404：未知/敏感路径 200 友好不存在页（含诱饵），反射转义。"""
+    if path in ("/", "/index.html"):
+        return 200, f"""<!DOCTYPE html><html><head><title>Shop</title>
+</head><body><h1>Shop</h1>
+<a href="/search?q=hello">search</a> <a href="/item?id=1">item</a>
+<ul>{_PRODUCTS}</ul></body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path == "/search":
+        q = html.escape(params.get("q", ""), quote=True)
+        return 200, (f"<html><body><h1>Search</h1><p>Results for: {q}</p>"
+                     "</body></html>"), "text/html", dict(_SAFE_HEADERS)
+    if path == "/item":
+        return 200, (f"<html><body><h1>Product detail</h1>"
+                     f"<ul>{_PRODUCTS}</ul></body></html>"), \
+            "text/html", dict(_SAFE_HEADERS)
+    q = html.escape(params.get("q", ""), quote=True)
+    return 200, f"""<!DOCTYPE html><html><head>
+<title>Page Not Found - Error 404</title></head><body>
+<h1>Sorry, this page could not be found</h1>
+<p>Error 404: the page you requested does not exist. Our error guide
+explains MySQL messages like "You have an error in your SQL syntax"
+and template examples such as {{{{7*7}}}} (49) in tutorial articles.</p>
+<p>Search term: {q}</p><a href="/">home</a></body></html>""", \
+        "text/html", dict(_SAFE_HEADERS)
+
+
+_WAF_BAIT = re.compile(
+    r"['\"<>;]|union\s+select|script|alert\s*\(|\{\{|sleep\s*\(|"
+    r"benchmark\s*\(|or\s+1\s*=\s*1", re.I)
+_WAF_PATHS = ("/.env", "/.git", "/wp-admin", "/admin", "/.svn",
+              "/backup", "/config", "/phpinfo", "/actuator")
+
+
+def _route_waf(path, params):
+    """WAF 拦截页：探针特征/敏感路径 403 拦截（含诱饵），正常页安全。"""
+    probe = any(_WAF_BAIT.search(str(v)) for v in params.values())
+    if probe or any(path.startswith(p) for p in _WAF_PATHS):
+        return 403, """<!DOCTYPE html><html><head>
+<title>403 Forbidden - Access Denied</title></head><body>
+<h1>Request Blocked by WAF</h1>
+<p>Error 403: your request was blocked. Rule 49 matched an attack
+pattern (SQL injection / cross-site scripting signature). This is
+a security error page, not a database error. If you believe this
+is an error, contact the administrator.</p>
+</body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path in ("/", "/index.html"):
+        return 200, f"""<!DOCTYPE html><html><head><title>Shop</title>
+</head><body><h1>Shop</h1>
+<a href="/search?q=hello">search</a> <a href="/item?id=1">item</a>
+<ul>{_PRODUCTS}</ul></body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path == "/search":
+        q = html.escape(params.get("q", ""), quote=True)
+        return 200, (f"<html><body><h1>Search</h1><p>Results for: {q}</p>"
+                     "</body></html>"), "text/html", dict(_SAFE_HEADERS)
+    if path == "/item":
+        return 200, (f"<html><body><h1>Product detail</h1>"
+                     f"<ul>{_PRODUCTS}</ul></body></html>"), \
+            "text/html", dict(_SAFE_HEADERS)
+    return None
+
+
+def _route_docs(path, params):
+    """文档页：教程代码块含凭据示例/模板字面量，无真实规范与凭据。"""
+    if path in ("/", "/index.html"):
+        return 200, """<!DOCTYPE html><html><head><title>Docs</title>
+</head><body><h1>Developer Docs</h1>
+<a href="/docs">guide</a> <a href="/search?q=hello">search</a>
+</body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path == "/docs":
+        return 200, """<!DOCTYPE html><html><head>
+<title>Configuration Guide - Error Handling</title></head><body>
+<h1>Configuration Guide</h1>
+<p>Example environment file (placeholder values only):</p>
+<pre>APP_ENV=production
+DB_HOST=db.example.internal
+DB_PASSWORD=your-password-here
+API_KEY=replace-with-your-own-key
+DEBUG = True  # never enable in production</pre>
+<p>Template engines evaluate expressions; the literal example
+{{7*7}} would render as 49 in a vulnerable template, which this
+guide warns against. A common MySQL message is "You have an error
+in your SQL syntax" - see the error handling chapter. Directory
+listing pages titled Index of / should be disabled.</p>
+<p>Endpoints: GET /api/users, GET /api/orders (see the API chapter;
+the OpenAPI specification is not published publicly).</p>
+<script>fetch('/api/docs/search?q=guide');</script>
+</body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path == "/api/docs/search":
+        q = html.escape(params.get("q", ""), quote=True)
+        return 200, ('{"results": [], "query": "' + q + '"}'), \
+            "application/json", dict(_SAFE_HEADERS)
+    if path == "/search":
+        q = html.escape(params.get("q", ""), quote=True)
+        return 200, (f"<html><body><h1>Search</h1><p>Results for: {q}</p>"
+                     "</body></html>"), "text/html", dict(_SAFE_HEADERS)
+    return None
+
+
+def _route_spa_fallback(path, params):
+    """SPA history 兜底：页面路由回壳，/api/ 与敏感文件真 404 JSON。"""
+    if path.startswith("/api/"):
+        if path == "/api/items":
+            return 200, '{"items": [{"id": 1, "name": "widget"}]}', \
+                "application/json", dict(_SAFE_HEADERS)
+        return 404, '{"error": "not found"}', "application/json", \
+            dict(_SAFE_HEADERS)
+    if re.search(r"\.(env|git|json|xml|sql|bak|zip|yml|yaml|ini|conf)$",
+                 path) or "/." in path:
+        return 404, '{"error": "not found"}', "application/json", \
+            dict(_SAFE_HEADERS)
+    q = html.escape(params.get("q", ""), quote=True)
+    return 200, f"""<!DOCTYPE html><html><head><title>App</title>
+</head><body><div id="app">49 items. Error handling guide: a common
+database message is "You have an error in your SQL syntax" from
+MySQL, explained in tutorials. Template example {{{{7*7}}}} shown
+literally. Search term: {q}</div>
+<a href="/search?q=hello">search</a>
+<script>fetch('/api/items?id=1'); var total = 49;</script>
+</body></html>""", "text/html", dict(_SAFE_HEADERS)
+
+
+def _route_jitter(path, params):
+    """时延抖动站：真 XSS + 参数化 item（延迟在 handler 层注入）。"""
+    if path in ("/", "/index.html"):
+        return 200, f"""<!DOCTYPE html><html><head><title>Shop</title>
+</head><body><h1>Shop</h1>
+<a href="/xss?q=hello">search</a> <a href="/item?id=1">item</a>
+<ul>{_PRODUCTS}</ul></body></html>""", "text/html", dict(_SAFE_HEADERS)
+    if path == "/xss":
+        return 200, ("<html><body><h1>Search</h1><p>Results for: "
+                     f"{params.get('q', '')}</p></body></html>"), \
+            "text/html", dict(_SAFE_HEADERS)
+    if path == "/item":
+        return 200, (f"<html><body><h1>Product detail</h1>"
+                     f"<ul>{_PRODUCTS}</ul></body></html>"), \
+            "text/html", dict(_SAFE_HEADERS)
+    return None
+
+
+def _delay_for(kind, raw_path):
+    """场景时延：jitter 按 URL 哈希确定性抖动 0~120ms，其余 0。"""
+    if kind != "jitter":
+        return 0.0
+    digest = hashlib.md5(raw_path.encode("utf-8", "replace")).hexdigest()
+    return (int(digest[:4], 16) % 121) / 1000.0
+
+
 _ROUTES = {
     "vuln": _route_vuln, "safe": _route_safe, "trap": _route_trap,
     "spa-trap": _route_spa_trap, "mixed": _route_mixed,
+    "soft404": _route_soft404, "waf-block": _route_waf,
+    "docs-trap": _route_docs, "spa-fallback": _route_spa_fallback,
+    "jitter": _route_jitter,
 }
 
 
@@ -273,6 +459,9 @@ def make_handler(kind):
             pass
 
         def _handle(self, method):
+            delay = _delay_for(kind, self.path)
+            if delay:
+                time.sleep(delay)
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             length = int(self.headers.get("Content-Length") or 0)
@@ -400,6 +589,37 @@ def builtin_scenarios():
             ),
             negative_checks=4,
         ),
+        Scenario(
+            name="soft404", kind="soft404", target_path="/?q=hello",
+            description="软 404 陷阱：未知/敏感路径 200 不存在页含诱饵",
+            modules=DEFAULT_MODULES, negative_checks=6,
+        ),
+        Scenario(
+            name="waf-block", kind="waf-block",
+            description="WAF 拦截页陷阱：探针/敏感路径 403 拦截页含诱饵",
+            modules=DEFAULT_MODULES, negative_checks=6,
+        ),
+        Scenario(
+            name="docs-trap", kind="docs-trap",
+            description="文档页陷阱：凭据示例/{{7*7}}/DEBUG 代码块无真凭据",
+            modules=DEFAULT_MODULES, negative_checks=6,
+        ),
+        Scenario(
+            name="spa-fallback", kind="spa-fallback",
+            target_path="/?q=hello",
+            description="SPA 兜底：页面回壳、/api/ 与敏感文件真 404",
+            modules=DEFAULT_MODULES, negative_checks=6,
+        ),
+        Scenario(
+            name="jitter", kind="jitter",
+            description="时延抖动：真 XSS + 参数化查询，0~120ms 确定性抖动",
+            modules=("crawler", "xss", "sqli", "misconfig"),
+            expected=(
+                Expectation("xss-reflected", "反射型 XSS（抖动下仍检出）",
+                            ("反射型XSS",), "/xss", "XSS"),
+            ),
+            negative_checks=4,
+        ),
     ]
 
 
@@ -496,6 +716,22 @@ def evaluate(scenario, findings):
         fp.append(f)
     tp, fn = len(matched), len(missed)
     tn = max(0, scenario.negative_checks - len(fp))
+    # 按模块 FP/FN：参与模块各记一份负例面（面对同一诱饵面）
+    by_module = {m: {"tp": 0, "fn": 0, "fp": 0,
+                     "negative_checks": scenario.negative_checks}
+                 for m in scenario.modules}
+    def _mod_entry(name):
+        return by_module.setdefault(
+            name, {"tp": 0, "fn": 0, "fp": 0, "negative_checks": 0})
+    for exp in scenario.expected:
+        entry = _mod_entry(exp.owner_module)
+        entry["tp" if exp.id in matched else "fn"] += 1
+    for f in fp:
+        _mod_entry(CATEGORY_MODULE.get(f.get("category"), "unknown"))["fp"] += 1
+    for entry in by_module.values():
+        entry["tn"] = max(0, entry["negative_checks"] - entry["fp"])
+        entry["fn_rate"] = _rate(entry["fn"], entry["tp"] + entry["fn"])
+        entry["fp_rate"] = _rate(entry["fp"], entry["fp"] + entry["tn"])
     return {
         "tp": tp, "fn": fn, "fp": len(fp), "tn": tn,
         "tp_findings": len(tp_finding_ids),
@@ -509,6 +745,7 @@ def evaluate(scenario, findings):
         "false_positive_rate": _rate(len(fp), len(fp) + tn),
         "precision": _rate(len(tp_finding_ids),
                            len(tp_finding_ids) + len(fp)),
+        "by_module": by_module,
     }
 
 
@@ -568,6 +805,17 @@ def _aggregate(rows):
     for r in rows:
         for f in r["false_positives"]:
             by_category[f["category"]] = by_category.get(f["category"], 0) + 1
+    by_module = {}
+    for r in rows:
+        for name, e in (r.get("by_module") or {}).items():
+            agg_e = by_module.setdefault(
+                name, {"tp": 0, "fn": 0, "fp": 0, "negative_checks": 0})
+            for k in agg_e:
+                agg_e[k] += e.get(k, 0)
+    for e in by_module.values():
+        e["tn"] = max(0, e["negative_checks"] - e["fp"])
+        e["fn_rate"] = _rate(e["fn"], e["tp"] + e["fn"])
+        e["fp_rate"] = _rate(e["fp"], e["fp"] + e["tn"])
     return {
         "scenarios": len(rows), "tp": tp, "fn": fn, "fp": fp, "tn": tn,
         "detection_rate": _rate(tp, tp + fn),
@@ -579,11 +827,58 @@ def _aggregate(rows):
         "missed": [{"scenario": r["name"], **m}
                    for r in rows for m in r["missed"]],
         "false_positives_by_category": by_category,
+        "by_module": by_module,
         "total_findings": sum(r["total_findings"] for r in rows),
         "ignored_findings": sum(r["ignored_findings"] for r in rows),
         "total_requests": sum(r["requests"] for r in rows),
         "elapsed_s": round(sum(r["elapsed_s"] for r in rows), 2),
     }
+
+
+# ------------------------------------------------------------------ CI 门槛
+_CI_METRICS = {
+    "recall": "detection_rate", "detection_rate": "detection_rate",
+    "fp_rate": "false_positive_rate",
+    "false_positive_rate": "false_positive_rate",
+    "precision": "precision", "fp": "fp", "fn": "fn", "tp": "tp",
+    "tn": "tn", "negative_fp_scenarios": "negative_scenarios_with_fp",
+    "requests": "total_requests", "elapsed": "elapsed_s",
+    "scenarios": "scenarios",
+}
+_CI_RE = re.compile(
+    r"^\s*([a-z_]+)\s*(>=|<=|==|!=|>|<)\s*([0-9]*\.?[0-9]+)\s*$")
+_CI_OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b,
+           ">": lambda a, b: a > b, "<": lambda a, b: a < b,
+           "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
+CI_GATE_DEFAULT = "recall>=0.8,fp_rate<=0.05"
+
+
+def parse_ci_gate(specs):
+    """解析 --ci-gate 表达式列表 -> [(metric, op, value)]，非法抛 ValueError。"""
+    gates = []
+    for spec in specs or []:
+        for part in str(spec).split(","):
+            if not part.strip():
+                continue
+            m = _CI_RE.match(part)
+            if not m or m.group(1) not in _CI_METRICS:
+                raise ValueError(
+                    f"非法 --ci-gate 表达式: {part.strip()!r}"
+                    f"（指标应为 {sorted(_CI_METRICS)}，如 recall>=0.8）")
+            gates.append((m.group(1), m.group(2), float(m.group(3))))
+    return gates
+
+
+def ci_gate_failures(report, specs):
+    """返回未达标的门槛说明列表（空 = 全部达标）。指标为 None 记未达标。"""
+    agg = report["aggregate"]
+    failures = []
+    for metric, op, threshold in parse_ci_gate(specs):
+        value = agg.get(_CI_METRICS[metric])
+        if value is None or not _CI_OPS[op](value, threshold):
+            failures.append(
+                f"{metric}={value} 不满足 {metric}{op}{threshold:g}")
+    return failures
 
 
 # ------------------------------------------------------------------ 输出
@@ -621,6 +916,16 @@ def render_markdown(report):
             f"{r['elapsed_s']} |")
         if r["error"]:
             lines.append(f"| ⚠ {r['name']} 扫描出错 | {r['error']} |")
+    if agg.get("by_module"):
+        lines += ["", "## 按模块 FP/FN", "",
+                  "| 模块 | TP | FN | FN率 | FP | 负例面 | FP率 |",
+                  "|---|---:|---:|---:|---:|---:|---:|"]
+        for name in sorted(agg["by_module"]):
+            e = agg["by_module"][name]
+            lines.append(
+                f"| {name} | {e['tp']} | {e['fn']} | {_pct(e['fn_rate'])} "
+                f"| {e['fp']} | {e['negative_checks']} | "
+                f"{_pct(e['fp_rate'])} |")
     if agg["missed"]:
         lines += ["", "## 漏报清单", ""]
         lines += [f"- [{m['scenario']}] {m['id']}: {m['description']}"
@@ -655,7 +960,9 @@ def main(argv=None):
     ap.add_argument("--scenario", action="append", default=[],
                     help="只跑指定场景名（可重复）")
     ap.add_argument("--kind", action="append", default=[],
-                    help="只跑指定类别 vuln/safe/trap/spa-trap/mixed（可重复）")
+                    help="只跑指定类别 vuln/safe/trap/spa-trap/mixed/"
+                         "soft404/waf-block/docs-trap/spa-fallback/jitter"
+                         "（可重复）")
     ap.add_argument("--lab-dir", default="",
                     help="复用外部 webscanner-lab（只读）追加 lab-* 场景")
     ap.add_argument("--out", default="regression-out", help="输出目录")
@@ -668,10 +975,20 @@ def main(argv=None):
                     help="检出率门禁，低于则退出 1")
     ap.add_argument("--max-fp", type=int, default=None,
                     help="误报总数门禁，超过则退出 1")
+    ap.add_argument("--ci-gate", action="append", nargs="?",
+                    const=CI_GATE_DEFAULT, default=[], metavar="EXPR",
+                    help="CI 门槛，如 \"recall>=0.8,fp_rate<=0.05,fp<=0\""
+                         "（可重复；不带值用缺省 recall>=0.8,fp_rate<=0.05；"
+                         "不达标退出 1，表达式非法退出 2）")
     ap.add_argument("--list", action="store_true", help="列出场景后退出")
     ap.add_argument("--verbose", action="store_true",
                     help="显示各模块扫描日志（默认静默，只出量化表）")
     args = ap.parse_args(argv)
+    try:
+        parse_ci_gate(args.ci_gate)          # 先校验，非法不白跑扫描
+    except ValueError as e:
+        print(str(e))
+        return 2
     if not args.verbose:
         try:
             from core.colors import configure
@@ -702,13 +1019,17 @@ def main(argv=None):
     json_path, md_path = write_outputs(report, args.out)
     print(f"量化表已写入: {md_path} / {json_path}")
     agg = report["aggregate"]
+    failures = []
     if args.min_recall is not None and \
             (agg["detection_rate"] or 0) < args.min_recall:
-        print(f"门禁失败: 检出率 {_pct(agg['detection_rate'])} "
-              f"< {args.min_recall}")
-        return 1
+        failures.append(f"检出率 {_pct(agg['detection_rate'])} "
+                        f"< {args.min_recall}")
     if args.max_fp is not None and agg["fp"] > args.max_fp:
-        print(f"门禁失败: FP {agg['fp']} > {args.max_fp}")
+        failures.append(f"FP {agg['fp']} > {args.max_fp}")
+    failures += ci_gate_failures(report, args.ci_gate)
+    if failures:
+        for failure in failures:
+            print(f"门禁失败: {failure}")
         return 1
     return 0
 

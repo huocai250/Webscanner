@@ -11,6 +11,8 @@ v4.0 改进：
 import random
 import re
 import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import requests
@@ -62,10 +64,168 @@ def normalize_body(text: str, limit: int = 4000) -> str:
     return _SPACES.sub(" ", text).strip()
 
 
+# 软 404 样本与候选统一的截断口径（字符数）：样本入库时截 2000，
+# 候选判定也必须截 2000 再归一/比长度，否则长页面与样本永远对不齐。
+SOFT404_BODY_LIMIT = 2000
+
+
 def body_similarity(a: str, b: str) -> float:
-    """归一化后的快速相似度（0~1）。"""
+    """归一化后的相似度（0~1）。
+
+    两侧同口径截断 SOFT404_BODY_LIMIT 字符再归一；用 ratio()
+    而非 quick_ratio()——后者只看字符频次，词序完全不同、
+    字符集相近的两个页面也会给高分，软 404 判定会误杀真页面。
+    2000 字符量级 ratio() 开销可接受。
+    """
     import difflib
-    return difflib.SequenceMatcher(None, normalize_body(a), normalize_body(b)).quick_ratio()
+    return difflib.SequenceMatcher(
+        None,
+        normalize_body(a, SOFT404_BODY_LIMIT),
+        normalize_body(b, SOFT404_BODY_LIMIT)).ratio()
+
+
+# 幂等方法：连接失败后重发不会重复产生副作用，可自动重试；
+# POST/PATCH 默认不重试（config.retry_non_idempotent=True 才开）。
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+# result.request_failures 的固定分类键
+FAILURE_KINDS = ("connection", "timeout", "tls", "dns", "other")
+
+_DNS_HINTS = ("getaddrinfo", "name or service not known",
+              "temporary failure in name resolution", "nodename nor servname",
+              "name resolution", "failed to resolve", "no address associated")
+
+
+def classify_request_failure(exc) -> str:
+    """把请求异常归入 FAILURE_KINDS 之一（失败分类计数用）。
+
+    顺序要紧：SSLError 是 ConnectionError 子类，ConnectTimeout
+    同时是 ConnectionError 与 Timeout，DNS 失败也以
+    ConnectionError 形式冒出来——先判 tls/dns 再判 timeout/connection。
+    """
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "tls"
+    msg = str(exc).lower()
+    if any(h in msg for h in _DNS_HINTS):
+        return "dns"
+    if isinstance(exc, requests.Timeout):
+        return "timeout"
+    if isinstance(exc, (requests.ConnectionError,
+                        requests.exceptions.ChunkedEncodingError)):
+        return "connection"
+    return "other"
+
+
+def parse_retry_after(value, cap: float = 60.0) -> Optional[float]:
+    """解析 Retry-After（秒数或 HTTP-date），钳制到 [0, cap]。
+
+    解析不了返回 None（调用方用默认退避）。cap 默认 60s：
+    服务端写 Retry-After: 3600 不能让扫描真停一小时。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, min(float(text), cap))
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime, timezone
+        from email.utils import parsedate_to_datetime
+        when = parsedate_to_datetime(text)
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        delta = (when - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, min(delta, cap))
+    except Exception:                       # noqa: BLE001
+        return None
+
+
+def _lru_get(cache, key):
+    """OrderedDict 命中时刷新新近度；普通 dict 退化为直接取值。"""
+    try:
+        value = cache[key]
+    except KeyError:
+        raise
+    move = getattr(cache, "move_to_end", None)
+    if move is not None:
+        try:
+            move(key)
+        except Exception:                   # noqa: BLE001
+            pass
+    return value
+
+
+def _lru_put(cache, key, value, cap: int) -> int:
+    """写入并按容量淘汰最旧条目，返回本次淘汰数（cap<=0 不限）。"""
+    cache[key] = value
+    move = getattr(cache, "move_to_end", None)
+    if move is not None:
+        try:
+            move(key)
+        except Exception:                   # noqa: BLE001
+            pass
+    evicted = 0
+    if cap and cap > 0:
+        while len(cache) > cap:
+            try:
+                cache.popitem(last=False)
+            except TypeError:               # 普通 dict 无 last 参数
+                cache.pop(next(iter(cache)))
+            evicted += 1
+    return evicted
+
+
+def run_with_deadline(fn, timeout: float = None, *, deadline: float = None,
+                      name: str = None, ctx=None, default=None):
+    """在守护线程里跑 fn，软超时助手（供 engine 的 run_module 用）。
+
+    timeout：从现在起的秒数（<=0/None = 不限，直接同步执行）；
+    deadline：time.monotonic() 口径的绝对截止时刻（与 timeout 二选一，
+    deadline 优先）。返回 (completed, value)：超时返回 (False, default)，
+    不等目标线程（Python 无法强杀线程，线程为 daemon，进程退出不被拖住；
+    它之后产生的请求/发现仍可能落地，属软超时固有语义）。
+    fn 抛异常时原样向上抛（completed 语义只区分超时与否）。
+    超时且给了 ctx 时把 name 记入 ctx.incomplete_modules 并 log WARN。
+    """
+    if deadline is not None:
+        timeout = deadline - time.monotonic()
+    if not timeout or timeout <= 0:
+        return True, fn()
+    box = {}
+
+    def _target():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:        # noqa: BLE001 - 原样回抛
+            box["error"] = exc
+
+    worker = threading.Thread(target=_target, daemon=True,
+                              name=f"run_with_deadline:{name or 'fn'}")
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        label = name or getattr(fn, "__name__", "fn")
+        if ctx is not None:
+            mark = getattr(ctx, "mark_incomplete", None)
+            if callable(mark):
+                mark(label)
+            else:
+                mods = getattr(ctx, "incomplete_modules", None)
+                if mods is None:
+                    ctx.incomplete_modules = mods = []
+                if label not in mods:
+                    mods.append(label)
+        log("WARN", f"软超时：{label} 超过 {timeout:g}s 未完成，"
+                    f"已放弃等待（覆盖可能不完整）")
+        return False, default
+    if "error" in box:
+        raise box["error"]
+    return True, box.get("value")
 
 
 def make_snapshot(url: str, resp) -> Optional[Snapshot]:
@@ -193,6 +353,28 @@ class ScanContext:
         self._baseline: dict = {}
         self._baseline_lock = threading.Lock()
         self._scope_warned = set()
+        # 失败不永久缓存（防缓存毒化）：失败只记时间戳，
+        # cache_failure_ttl（默认 30s）内不重试，过期后可再探。
+        self._baseline_failures: OrderedDict = OrderedDict()
+        self._probe_failures: OrderedDict = OrderedDict()
+        self._snap_failures: OrderedDict = OrderedDict()
+        # 容量上限淘汰/拒绝计数（probe/snap LRU、injection/discovered 拒绝）
+        self.cache_stats = {"probe_evicted": 0, "snap_evicted": 0,
+                            "injection_dropped": 0, "discovered_dropped": 0}
+        # 429 全局退避截止（monotonic）+ 连续 403/429 熔断状态
+        self.cooldown_until = 0.0
+        self._cooldown_lock = threading.Lock()
+        self._block_streak: dict = {}        # host -> 连续 403/429 数
+        self._host_paused_until: dict = {}   # host -> monotonic 截止
+        self.incomplete_hosts = set()        # 熔断暂停过的 host（覆盖不完整）
+        self.cooldown_skipped = 0            # 退避等待超上限被跳过的请求
+        self.host_paused_skipped = 0         # host 熔断期间被跳过的请求
+        # 软超时（map/run_with_deadline）未完整跑完的模块名
+        self.incomplete_modules: list = []
+        self._incomplete_lock = threading.Lock()
+        # 指纹预筛选统计（poc_prefilter 写入，见 PrefilterResult.stats）
+        self.prefilter_stats = None
+        self._failure_lock = threading.Lock()
 
         # 爬虫填充、其它模块消费的注入点列表
         # 每项：{"url","method","params"(dict),"source"}
@@ -214,9 +396,10 @@ class ScanContext:
         self._fp_seen = set()
 
         # 幂等路径探测响应缓存（exposure/dirbust/apidocs/templates 共享，避免重复请求）
-        self.probe_cache: dict = {}
-        # v14: 响应指纹缓存（URL -> Snapshot），全模块共享
-        self._snap: dict = {}
+        # OrderedDict 做 LRU（容量见 config.probe_cache_max，默认 2000）
+        self.probe_cache: OrderedDict = OrderedDict()
+        # v14: 响应指纹缓存（URL -> Snapshot），全模块共享（LRU，默认 2000）
+        self._snap: OrderedDict = OrderedDict()
         self._snap_lock = threading.Lock()
         self._probe_lock = threading.Lock()
 
@@ -226,8 +409,13 @@ class ScanContext:
         # 软 404 校准（跨模块共享；基于相似度而非精确长度，降低误报/漏报）
         # 结构：{"statuses": set, "samples": [str, ...]} 或 None（无软 404）
         self.soft404 = None
-        self._soft404_state = "pending"   # pending -> done
+        # pending -> calibrating -> done；校准期间其它线程等 Event，
+        # 不再像旧版那样先把 state 置 done 再慢慢发请求（等待者会
+        # 拿着未校准的 soft404=None 直接判 False，整批漏过滤）。
+        self._soft404_state = "pending"
         self._soft404_lock = threading.Lock()
+        self._soft404_event = threading.Event()
+        self._soft404_owner = None        # 正在校准的线程 ident
 
         # 每线程独立会话（cookie 隔离）：PoC 引擎并发执行模板时，
         # 共享 Session 会让一个模板的 Set-Cookie 串到另一个模板的请求里。
@@ -311,10 +499,23 @@ class ScanContext:
         with self._fp_lock:
             return {f["name"].lower() for f in self.fingerprints}
 
+    def mark_incomplete(self, name: str):
+        """登记一个未完整跑完的模块（软超时/熔断等），去重。"""
+        if not name:
+            return
+        with self._incomplete_lock:
+            if name not in self.incomplete_modules:
+                self.incomplete_modules.append(name)
+
     def add_injection_point(self, url: str, method: str, params: dict, source: str):
         key = (url, method.upper(), tuple(sorted(params.keys())))
+        cap = int(getattr(self.config, "injection_points_max", 5000) or 0)
         with self._ip_lock:
             if key in self._ip_seen:
+                return
+            if cap > 0 and len(self.injection_points) >= cap:
+                # 超限拒绝新增并计数；不进 _ip_seen（否则 seen 本身无界）
+                self.cache_stats["injection_dropped"] += 1
                 return
             self._ip_seen.add(key)
             self.injection_points.append({
@@ -323,12 +524,21 @@ class ScanContext:
             })
 
     def add_discovered_url(self, url: str):
-        """登记一个已发现（实际访问过或规范声明的）同源 URL，去重保序。"""
+        """登记一个已发现（实际访问过或规范声明的）同源 URL，去重保序。
+
+        容量上限 config.discovered_urls_max（默认 10000）：爬虫在
+        无限 URL 空间（日历/分页陷阱）上不能把内存吃光；超限拒绝
+        新增并计入 cache_stats["discovered_dropped"]。
+        """
         if not url or not isinstance(url, str):
             return
         url = url.split("#")[0]
+        cap = int(getattr(self.config, "discovered_urls_max", 10000) or 0)
         with self._ip_lock:
             if url in self._discovered_seen:
+                return
+            if cap > 0 and len(self.discovered_urls) >= cap:
+                self.cache_stats["discovered_dropped"] += 1
                 return
             self._discovered_seen.add(url)
             self.discovered_urls.append(url)
@@ -460,6 +670,172 @@ class BaseScanner:
             return True
         return False
 
+    # ---- 请求层记账 / 退避 / 熔断 ------------------------------------
+    def _record_failure(self, kind: str):
+        """失败分类计数挂 result.request_failures（固定五类键）。"""
+        lock = getattr(self.ctx, "_failure_lock", None)
+        if lock is None:
+            lock = self.ctx._failure_lock = threading.Lock()
+        with lock:
+            failures = getattr(self.result, "request_failures", None)
+            if failures is None:
+                failures = self.result.request_failures = {
+                    k: 0 for k in FAILURE_KINDS}
+            failures[kind] = failures.get(kind, 0) + 1
+
+    def _wait_cooldown(self, host: str) -> bool:
+        """发送前处理 429 全局退避与 host 熔断暂停。
+
+        全局退避：等待（上限 config.cooldown_wait_max，默认 60s），
+        等满仍在退避则跳过本次请求返回 False；
+        host 熔断：直接跳过（暂停期请求不发，覆盖不完整已 log）。
+        """
+        now = time.monotonic()
+        paused_until = getattr(self.ctx, "_host_paused_until", {}).get(host, 0.0)
+        if paused_until > now:
+            self.ctx.host_paused_skipped = \
+                getattr(self.ctx, "host_paused_skipped", 0) + 1
+            return False
+        cooldown_until = getattr(self.ctx, "cooldown_until", 0.0) or 0.0
+        remaining = cooldown_until - now
+        if remaining > 0:
+            cap = float(getattr(self.config, "cooldown_wait_max", 60.0) or 0)
+            wait = min(remaining, cap) if cap > 0 else remaining
+            if wait > 0:
+                time.sleep(wait)
+            if time.monotonic() < (getattr(self.ctx, "cooldown_until", 0.0)
+                                   or 0.0):
+                self.ctx.cooldown_skipped = \
+                    getattr(self.ctx, "cooldown_skipped", 0) + 1
+                return False
+        return True
+
+    def _note_response_status(self, host: str, resp):
+        """429 触发全局退避；连续 403/429 计数熔断；其它状态清零。"""
+        if getattr(self.ctx, "_cooldown_lock", None) is None:
+            self.ctx._cooldown_lock = threading.Lock()
+            self.ctx._block_streak = {}
+            self.ctx._host_paused_until = {}
+            self.ctx.incomplete_hosts = set()
+        status = getattr(resp, "status_code", 0) or 0
+        if status == 429:
+            headers = getattr(resp, "headers", None) or {}
+            retry_after = parse_retry_after(
+                headers.get("Retry-After") or headers.get("retry-after"))
+            if retry_after is None:
+                retry_after = max(0.0, min(
+                    float(getattr(self.config, "retry_after_default", 5.0)
+                          or 0), 60.0))
+            until = time.monotonic() + retry_after
+            with self.ctx._cooldown_lock:
+                if until > (getattr(self.ctx, "cooldown_until", 0.0) or 0.0):
+                    self.ctx.cooldown_until = until
+                    log("WARN", f"目标返回 429，全局退避 {retry_after:g}s"
+                                f"（Retry-After，上限 60s）")
+        if status in (403, 429):
+            threshold = int(getattr(
+                self.config, "block_circuit_threshold", 20) or 0)
+            if threshold <= 0:
+                return
+            with self.ctx._cooldown_lock:
+                streak = self.ctx._block_streak.get(host, 0) + 1
+                if streak >= threshold:
+                    pause = float(getattr(
+                        self.config, "block_pause_seconds", 60.0) or 60.0)
+                    self.ctx._host_paused_until[host] = \
+                        time.monotonic() + pause
+                    self.ctx._block_streak[host] = 0
+                    self.ctx.incomplete_hosts.add(host)
+                    log("WARN", f"{host} 连续 {streak} 次 403/429，"
+                                f"暂停该 host {pause:.0f}s，"
+                                f"期间请求跳过，覆盖不完整")
+                else:
+                    self.ctx._block_streak[host] = streak
+        else:
+            with self.ctx._cooldown_lock:
+                self.ctx._block_streak.pop(host, None)
+
+    def _materialize(self, resp, kwargs, deadline):
+        """把流式响应读入内存：响应体上限 + 总 deadline。
+
+        上限 config.max_response_bytes（默认 5MB，0=不限）：超限截断，
+        resp.truncated / resp.evidence_incomplete 置 True，证据不完整
+        但 status/headers/已读部分照常可用。deadline（monotonic 绝对
+        时刻，None=不限）到期中断读取，返回已读部分并置
+        resp.deadline_exceeded，同时按 timeout 分类计数一次。
+        读完/截断后关闭底层连接；resp.text/content/headers/
+        status_code 保持 requests 语义（_content 落地后 close 安全）。
+        调用方显式传 stream=True 时不进这里（尊重其流式消费）；
+        stream=False 时正文已被 requests 读完，这里只做截断落地。
+        正文读取中途断链（ChunkedEncodingError 等）向上抛，
+        由 _send_once 按失败处理（重试或返回 None）。
+        """
+        cap = int(getattr(self.config, "max_response_bytes",
+                          5 * 1024 * 1024) or 0)
+        truncated = False
+        deadline_hit = False
+        iter_content = getattr(resp, "iter_content", None)
+        already = getattr(resp, "_content", None)
+        if callable(iter_content) and already is False:
+            # 真流式响应（requests stream=True 时 _content 为 False 哨兵）
+            chunks, total = [], 0
+            try:
+                for chunk in iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if cap > 0 and total + len(chunk) > cap:
+                        keep = cap - total
+                        if keep > 0:
+                            chunks.append(chunk[:keep])
+                        truncated = True
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if deadline is not None \
+                            and time.monotonic() >= deadline:
+                        deadline_hit = truncated = True
+                        break
+            except Exception as exc:        # noqa: BLE001
+                if not chunks:
+                    raise                   # 一字节没读到：按发送失败重试
+                # 读到一半断链/读超时：返回已读部分，证据标不完整
+                truncated = True
+                if isinstance(exc, requests.Timeout):
+                    deadline_hit = True
+                else:
+                    self._record_failure(classify_request_failure(exc))
+            content = b"".join(chunks)
+        else:
+            # 已读完（stream=False）或测试替身：直接取 content 截断
+            content = getattr(resp, "content", None) or b""
+            if isinstance(content, str):
+                content = content.encode("utf-8", "replace")
+            if cap > 0 and len(content) > cap:
+                content = content[:cap]
+                truncated = True
+        if isinstance(resp, requests.Response):
+            resp._content = content
+        else:
+            try:
+                resp.content = content
+                resp.text = content.decode(
+                    getattr(resp, "encoding", None) or "utf-8", "replace")
+            except Exception:               # noqa: BLE001
+                pass
+        try:
+            resp.truncated = truncated
+            resp.evidence_incomplete = truncated
+            resp.deadline_exceeded = deadline_hit
+        except Exception:                   # noqa: BLE001
+            pass
+        try:
+            resp.close()
+        except Exception:                   # noqa: BLE001
+            pass
+        if deadline_hit:
+            self._record_failure("timeout")
+        return resp
+
     def _send_once(self, session, method: str, url: str, kwargs):
         """单跳发送（限速 + 连接错误重试），返回 Response 或 None。
 
@@ -468,18 +844,52 @@ class BaseScanner:
         失败记该代理一次失败并换下一个代理重试，成功清零其连续
         失败。池中无可用代理时失败关闭返回 None，绝不退回直连
         （配代理往往正是为了不暴露真实出口）。
+
+        请求预算按「尝试」计数：每次实际发送前 incr_requests，
+        失败/重试都算，成功不重复计；失败按
+        connection/timeout/tls/dns/other 分类记
+        result.request_failures。重试只对幂等方法
+        （GET/HEAD/OPTIONS/PUT/DELETE）默认开启，POST/PATCH
+        需 config.retry_non_idempotent=True（代理池换代理重试
+        同样受此约束，避免非幂等请求被重复提交）。
+
+        响应默认 stream=True 流式读取并受 max_response_bytes
+        （默认 5MB）与总 deadline（config.request_deadline，
+        默认 timeout*3）约束，见 _materialize；调用方显式传
+        stream 时尊重其选择（stream=True 原样返回不消费）。
         """
-        import time
+        method = (method or "GET").upper()
+        host = (urlparse(url).hostname or "").lower()
         pool = getattr(self.ctx, "proxy_pool", None)
         use_pool = pool is not None and "proxies" not in kwargs
+        retryable = (method in IDEMPOTENT_METHODS
+                     or bool(getattr(self.config,
+                                     "retry_non_idempotent", False)))
         attempts = max(1, int(getattr(self.config, "retries", 0) or 0) + 1)
         if use_pool:
             # 代理挂掉时至少给池中每个代理一次机会（上限防失控）
             attempts = max(attempts, min(len(pool), 8))
+        if not retryable:
+            attempts = 1
+        caller_stream = kwargs.get("stream", None)
+        # 总 deadline：config.request_deadline（秒）优先，否则 timeout*3
+        req_deadline = float(getattr(self.config, "request_deadline", 0)
+                             or 0)
+        if req_deadline <= 0:
+            timeout = kwargs.get("timeout", self.timeout)
+            if isinstance(timeout, (tuple, list)):
+                timeout = max([float(t) for t in timeout if t] or [0])
+            req_deadline = float(timeout or 0) * 3
         for i in range(attempts):
+            if not self._wait_cooldown(host):
+                return None
+            if self._budget_exceeded():
+                return None
             self.ctx.limiter.wait()
             entry = None
-            send_kwargs = kwargs
+            send_kwargs = dict(kwargs)
+            if caller_stream is None:
+                send_kwargs["stream"] = True
             if use_pool:
                 entry = pool.acquire()
                 if entry is None:
@@ -488,24 +898,41 @@ class BaseScanner:
                         log("WARN", "代理池无可用代理（全部冷却/不健康），"
                                     "请求已跳过，不退回直连")
                     return None
-                send_kwargs = {**kwargs, "proxies": entry.as_requests_dict()}
+                send_kwargs["proxies"] = entry.as_requests_dict()
             started = time.monotonic()
+            deadline = (started + req_deadline) if req_deadline > 0 else None
+            # 尝试即计数：发送前记账，失败/重试都消耗预算
+            self.result.incr_requests()
             try:
                 resp = session.request(method, url, **send_kwargs)
-            except (requests.ConnectionError, requests.Timeout) as exc:
+                if caller_stream is not True:
+                    resp = self._materialize(resp, send_kwargs, deadline)
+            except (requests.ConnectionError, requests.Timeout,
+                    requests.exceptions.ChunkedEncodingError) as exc:
                 # ProxyError 是 ConnectionError 子类，一并在此换代理重试
+                self._record_failure(classify_request_failure(exc))
                 if entry is not None:
                     pool.mark_failure(entry, exc)
                 if i < attempts - 1:
                     time.sleep(0.3 * (2 ** i))   # 指数退避
                     continue
                 return None
-            except Exception:
+            except Exception as exc:        # noqa: BLE001
+                self._record_failure(classify_request_failure(exc))
+                if entry is not None:
+                    pool.mark_failure(entry, exc)
                 return None
             if entry is not None:
                 pool.mark_success(
                     entry, latency_ms=(time.monotonic() - started) * 1000.0)
-            self.result.incr_requests()
+            try:
+                resp._wvs_elapsed = time.monotonic() - started
+                if caller_stream is True:
+                    resp.truncated = False
+                    resp.evidence_incomplete = False
+            except Exception:               # noqa: BLE001
+                pass
+            self._note_response_status(host, resp)
             polite_delay(self.config.delay, self.config.jitter)
             return resp
         return None
@@ -652,15 +1079,42 @@ class BaseScanner:
     def url(self, path: str) -> str:
         return f"{self.target}/{path.lstrip('/')}"
 
+    def _failure_ttl(self) -> float:
+        return float(getattr(self.config, "cache_failure_ttl", 30.0) or 0)
+
+    def _recent_failure(self, failures, key) -> bool:
+        """key 是否在失败冷却期内（防击穿：期内直接返回 None 不重试）。"""
+        ttl = self._failure_ttl()
+        if ttl <= 0:
+            return False
+        ts = failures.get(key)
+        return ts is not None and (time.monotonic() - ts) < ttl
+
+    def _note_cache_failure(self, failures, key, cap: int = 2000):
+        _lru_put(failures, key, time.monotonic(), cap)
+
     def baseline(self, url: str = None) -> Optional[requests.Response]:
-        """获取（并缓存）某 URL 的基线响应，避免重复抓取。"""
+        """获取（并缓存）某 URL 的基线响应，避免重复抓取。
+
+        失败（None）不永久缓存：只记失败时间戳，cache_failure_ttl
+        （默认 30s）内不重试防击穿，过期后重新探测——此前一次
+        瞬时断链会让整个扫描的基线永远是 None（缓存毒化）。
+        """
         url = url or self.target
         with self.ctx._baseline_lock:
-            if url in self.ctx._baseline:
-                return self.ctx._baseline[url]
+            cached = self.ctx._baseline.get(url)
+            if cached is not None:
+                return cached
+            self.ctx._baseline.pop(url, None)   # 旧版可能缓存了 None
+            if self._recent_failure(self.ctx._baseline_failures, url):
+                return None
         resp = self.get(url)
         with self.ctx._baseline_lock:
-            self.ctx._baseline[url] = resp
+            if resp is not None:
+                self.ctx._baseline[url] = resp
+                self.ctx._baseline_failures.pop(url, None)
+            else:
+                self._note_cache_failure(self.ctx._baseline_failures, url)
         return resp
 
     def probe_get(self, url: str, **kwargs) -> Optional[requests.Response]:
@@ -689,40 +1143,96 @@ class BaseScanner:
                                   for k, v in kwargs.items())))
         with self.ctx._probe_lock:
             if key in self.ctx.probe_cache:
-                return self.ctx.probe_cache[key]
+                cached = _lru_get(self.ctx.probe_cache, key)
+                if cached is not None:
+                    return cached
+                self.ctx.probe_cache.pop(key, None)  # 旧版缓存的 None
             # 兼容旧键：此前无参 probe_get 以裸 URL 为键缓存
             if not kwargs and url in self.ctx.probe_cache:
-                return self.ctx.probe_cache[url]
+                cached = _lru_get(self.ctx.probe_cache, url)
+                if cached is not None:
+                    return cached
+                self.ctx.probe_cache.pop(url, None)
+            if self._recent_failure(self.ctx._probe_failures, key):
+                return None
         if getattr(self.config, "passive", False):
             return None
         resp = self.get(url, **kwargs)
+        cap = int(getattr(self.config, "probe_cache_max", 2000) or 0)
         with self.ctx._probe_lock:
-            self.ctx.probe_cache[key] = resp
+            if resp is not None:
+                evicted = _lru_put(self.ctx.probe_cache, key, resp, cap)
+                self.ctx.cache_stats["probe_evicted"] += evicted
+                self.ctx._probe_failures.pop(key, None)
+            else:
+                # 失败不入缓存（防毒化），只记时间戳防击穿
+                self._note_cache_failure(self.ctx._probe_failures, key,
+                                         cap or 2000)
         return resp
+
+    def _soft404_wait(self):
+        """校准进行中时等其完成（上限 config.soft404_wait_timeout，
+        默认 30s）；超时/未校准直接返回，判定按未校准处理。"""
+        ctx = self.ctx
+        if getattr(ctx, "_soft404_state", "pending") != "calibrating":
+            return
+        if getattr(ctx, "_soft404_owner", None) == threading.get_ident():
+            return                      # 校准线程自身不等待自己
+        cap = float(getattr(self.config, "soft404_wait_timeout", 30.0) or 0)
+        event = getattr(ctx, "_soft404_event", None)
+        if event is not None:
+            event.wait(cap if cap > 0 else None)
 
     def calibrate_soft404(self):
         """校准软 404：请求两个几乎必然不存在的随机路径，记录其状态与内容样本。
-        跨模块共享，只做一次。基于内容相似度识别软 404（比精确长度更稳健）。"""
+        跨模块共享，只做一次。基于内容相似度识别软 404（比精确长度更稳健）。
+
+        并发语义：首个线程置 calibrating 并实际校准，其余线程等
+        Event（上限 soft404_wait_timeout）再返回，避免拿未校准
+        状态判 is_soft404。两次请求全失败时状态回 pending，
+        后续调用可重试（不把瞬时断链毒化成「无软 404」）。
+        """
         if getattr(self.config, "passive", False):
             return                      # 随机路径探测也是主动探测
-        with self.ctx._soft404_lock:
-            if self.ctx._soft404_state == "done":
+        ctx = self.ctx
+        with ctx._soft404_lock:
+            if ctx._soft404_state == "done":
                 return
-            self.ctx._soft404_state = "done"
-        import random, string
+            if ctx._soft404_state == "calibrating":
+                owner = ctx._soft404_owner
+            else:
+                ctx._soft404_state = "calibrating"
+                ctx._soft404_owner = threading.get_ident()
+                ctx._soft404_event.clear()
+                owner = None
+        if owner is not None:
+            self._soft404_wait()
+            return
+        import string
         statuses, samples = set(), []
-        for _ in range(2):
-            rnd = "".join(random.choice(string.ascii_lowercase) for _ in range(12))
-            r = self.get(self.url("/wvs404_" + rnd))
-            if r is not None:
-                statuses.add(r.status_code)
-                samples.append((r.text or "")[:2000])
-        # 只有当「不存在路径」返回 200/2xx 时才构成软 404 场景
-        if any(200 <= s < 300 for s in statuses):
-            with self.ctx._soft404_lock:
-                self.ctx.soft404 = {"statuses": statuses, "samples": samples}
-            from core.colors import log
-            log("INFO", f"检测到软 404（不存在路径返回 {statuses}），启用相似度过滤")
+        try:
+            for _ in range(2):
+                rnd = "".join(random.choice(string.ascii_lowercase)
+                              for _ in range(12))
+                r = self.get(self.url("/wvs404_" + rnd))
+                if r is not None:
+                    statuses.add(r.status_code)
+                    samples.append((r.text or "")[:SOFT404_BODY_LIMIT])
+        finally:
+            with ctx._soft404_lock:
+                if statuses:
+                    # 只有当「不存在路径」返回 200/2xx 时才构成软 404
+                    if any(200 <= s < 300 for s in statuses):
+                        ctx.soft404 = {"statuses": statuses,
+                                       "samples": samples}
+                    ctx._soft404_state = "done"
+                else:
+                    ctx._soft404_state = "pending"   # 全失败可重试
+                ctx._soft404_owner = None
+                ctx._soft404_event.set()
+        if ctx.soft404:
+            log("INFO", f"检测到软 404（不存在路径返回 {statuses}），"
+                        f"启用相似度过滤")
 
     def is_soft404(self, resp) -> bool:
         """判断响应是否疑似软 404。
@@ -730,23 +1240,31 @@ class BaseScanner:
         v14 改为三重判定：归一化后的文本相似度、长度近似且标题相同。
         时间戳/随机 token 先被 normalize_body 抹平，动态页面不再被当成软 404。
         """
+        if resp is None:
+            return False
+        self._soft404_wait()            # 校准中则等完成再判（有上限）
         s = self.ctx.soft404
         # resp 是 requests.Response 时 bool(resp) 等价于 status<400，
         # 404/500 的软 404 样本恰恰要走这里判，不能用真值判存在。
-        if resp is None or not s:
+        if not s:
             return False
         if resp.status_code not in s["statuses"]:
             return False
-        body = resp.text or ""
+        # 候选与样本同截断口径：都截 SOFT404_BODY_LIMIT 再比
+        # 相似度与长度（样本入库时已截，这里再截防旧样本）。
+        body = (resp.text or "")[:SOFT404_BODY_LIMIT]
         title = ""
         m = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
         if m:
             title = m.group(1).strip()[:120]
         for sample in s["samples"]:
+            sample = (sample or "")[:SOFT404_BODY_LIMIT]
             if body_similarity(body, sample) > 0.88:
                 return True
-            if len(body) and abs(len(body) - len(sample)) <= max(32, int(len(sample) * 0.02)):
-                if title and sample and title.lower() in normalize_body(sample):
+            if len(body) and abs(len(body) - len(sample)) \
+                    <= max(32, int(len(sample) * 0.02)):
+                if title and sample and title.lower() in \
+                        normalize_body(sample, SOFT404_BODY_LIMIT):
                     return True
         return False
 
@@ -759,31 +1277,131 @@ class BaseScanner:
         url = url or self.target
         with self.ctx._snap_lock:
             if not force and url in self.ctx._snap:
-                return self.ctx._snap[url]
+                cached = _lru_get(self.ctx._snap, url)
+                if cached is not None:
+                    return cached
+                self.ctx._snap.pop(url, None)   # 旧版缓存的 None
+            if not force and self._recent_failure(
+                    self.ctx._snap_failures, url):
+                return None
         snap = make_snapshot(url, self.get(url))
+        cap = int(getattr(self.config, "snap_cache_max", 2000) or 0)
         with self.ctx._snap_lock:
-            self.ctx._snap[url] = snap
+            if snap is not None:
+                evicted = _lru_put(self.ctx._snap, url, snap, cap)
+                self.ctx.cache_stats["snap_evicted"] += evicted
+                self.ctx._snap_failures.pop(url, None)
+            else:
+                # 失败不入缓存（防毒化），只记时间戳防击穿
+                self._note_cache_failure(self.ctx._snap_failures, url,
+                                         cap or 2000)
         return snap
 
-    def map(self, fn: Callable, items: Iterable, workers: int = None) -> List:
-        """并发对 items 执行 fn，返回非 None 结果列表。"""
+    def run_with_deadline(self, fn: Callable, timeout: float = None,
+                          name: str = None, default=None):
+        """模块级软超时（供 engine.run_module 调用）。
+
+        timeout 缺省取 config.module_timeout（默认 0=不限）；
+        返回 (completed, value)，超时标记 ctx.incomplete_modules。
+        接口细节见模块级 run_with_deadline。
+        """
+        if timeout is None:
+            timeout = float(getattr(self.config, "module_timeout", 0) or 0)
+        return run_with_deadline(fn, timeout, name=name or self.name,
+                                 ctx=self.ctx, default=default)
+
+    def map(self, fn: Callable, items: Iterable, workers: int = None,
+            deadline: float = None, task_timeout: float = None) -> List:
+        """并发对 items 执行 fn，返回非 None 结果列表。
+
+        软超时：deadline 为整批总时限秒数（缺省 config.module_timeout，
+        默认 0=不限），task_timeout 为单任务时限秒数（缺省
+        config.map_task_timeout，默认 0=不限）。超时后取消未开始的
+        任务、放弃等待运行中的任务（线程无法强杀，属软超时），
+        已完成结果照常返回，并把本模块记入 ctx.incomplete_modules。
+        """
         items = list(items)
         if not items:
             return []
         workers = workers or self.threads
+        if deadline is None:
+            deadline = float(getattr(self.config, "module_timeout", 0) or 0)
+        if task_timeout is None:
+            task_timeout = float(getattr(
+                self.config, "map_task_timeout", 0) or 0)
         results = []
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-            futures = [ex.submit(fn, it) for it in items]
-            for fut in as_completed(futures):
-                try:
-                    res = fut.result()
-                except Exception:
-                    res = None
-                if res is not None:
-                    results.append(res)
+        if deadline <= 0 and task_timeout <= 0:
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+                futures = [ex.submit(fn, it) for it in items]
+                for fut in as_completed(futures):
+                    try:
+                        res = fut.result()
+                    except Exception:       # noqa: BLE001
+                        res = None
+                    if res is not None:
+                        results.append(res)
+            return results
+        from concurrent.futures import wait, FIRST_COMPLETED
+        started_at = {}                     # index -> 实际开始时刻
+        start_lock = threading.Lock()
+
+        def _wrapped(index, item):
+            with start_lock:
+                started_at[index] = time.monotonic()
+            return fn(item)
+
+        ex = ThreadPoolExecutor(max_workers=max(1, workers))
+        futures = {ex.submit(_wrapped, i, it): i
+                   for i, it in enumerate(items)}
+        submitted = time.monotonic()
+        overall_deadline = submitted + deadline if deadline > 0 else None
+        pending = set(futures)
+        timed_out = 0
+        try:
+            while pending:
+                now = time.monotonic()
+                wait_for = 0.1
+                if overall_deadline is not None:
+                    wait_for = min(wait_for,
+                                   max(0.0, overall_deadline - now))
+                done, pending = wait(pending, timeout=wait_for,
+                                     return_when=FIRST_COMPLETED)
+                for fut in done:
+                    try:
+                        res = fut.result()
+                    except Exception:       # noqa: BLE001
+                        res = None
+                    if res is not None:
+                        results.append(res)
+                now = time.monotonic()
+                if overall_deadline is not None and now >= overall_deadline \
+                        and pending:
+                    timed_out += len(pending)
+                    for fut in pending:
+                        fut.cancel()
+                    pending = set()
+                    break
+                if task_timeout > 0 and pending:
+                    # 单任务超时按实际开始时刻计（排队不算）：
+                    # 超时的逐个放弃等待，其余继续跑
+                    with start_lock:
+                        starts = dict(started_at)
+                    expired = [fut for fut in pending
+                               if futures[fut] in starts
+                               and now - starts[futures[fut]] >= task_timeout]
+                    for fut in expired:
+                        fut.cancel()
+                        pending.discard(fut)
+                        timed_out += 1
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+        if timed_out:
+            self.ctx.mark_incomplete(self.name)
+            log("WARN", f"模块 {self.name} 并发任务软超时："
+                        f"{timed_out} 个任务未完成已放弃，覆盖不完整")
         return results
 
-    def add(self, category, severity, detail, evidence="", url="", confidence="确认",
+    def add(self, category, severity, detail, evidence="", url="", confidence=None,
             tag=None):
         """上报一条发现；自动附上触发它的 HTTP 请求/响应报文（v14.2）。"""
         http = {}

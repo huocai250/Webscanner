@@ -157,6 +157,16 @@ class ResumeStore:
         self.conn.executescript(SCHEMA)
         self.conn.commit()
         self._lock = threading.RLock()
+        # 增量落盘缓存（组 C）：引擎每模块后把全部发现/状态再存一遍，
+        # 无缓存时是 O(模块数 × 发现数) 的重复 INSERT+commit。
+        # _known_findings[scan_id] = 已落盘指纹集（首次访问时一次
+        # SELECT 预载，之后 record_finding 命中缓存直接跳过、零写）；
+        # _state_hashes[(scan_id,key)] = 已落盘值的哈希，save_state
+        # 值未变时不重写、不 bump updated_at。单写者假设：同一检查点
+        # 同时只有一个进程在写（续扫语义本就如此）；跨实例时 DB 的
+        # 主键 INSERT OR IGNORE 仍兜底去重，缓存至多多跳过一次同值写。
+        self._known_findings: dict = {}
+        self._state_hashes: dict = {}
 
     def close(self):
         with self._lock:
@@ -265,6 +275,9 @@ class ResumeStore:
                 self.conn.execute(
                     f"DELETE FROM {table} WHERE scan_id=?", (scan_id,))
             self.conn.commit()
+            self._known_findings.pop(scan_id, None)
+            for key in [k for k in self._state_hashes if k[0] == scan_id]:
+                del self._state_hashes[key]
 
     # ---- 任务 ------------------------------------------------------
     @staticmethod
@@ -430,14 +443,43 @@ class ResumeStore:
                 "percent": round(100.0 * finished / total, 1) if total else 100.0}
 
     # ---- 任意状态 / 发现 -------------------------------------------
-    def save_state(self, scan_id: str, key: str, value) -> None:
+    @staticmethod
+    def _value_hash(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+    def save_state(self, scan_id: str, key: str, value) -> bool:
+        """存状态；值与已落盘的相同（哈希比对）则跳过重写。
+
+        返回是否真的写了。首次保存某 key 时先查库里现值哈希，
+        与库中一致也跳过（续扫进程重存同一状态不产生写）。
+        """
+        # sort_keys 规范化：dict 键序不同但内容相同也判未变
+        text = json.dumps(_jsonable(value), ensure_ascii=False,
+                          sort_keys=True)
+        digest = self._value_hash(text)
+        cache_key = (scan_id, str(key))
         with self._lock:
+            known = self._state_hashes.get(cache_key)
+            if known is None:
+                row = self.conn.execute(
+                    "SELECT value_json FROM resume_state"
+                    " WHERE scan_id=? AND key=?", cache_key).fetchone()
+                if row is not None:
+                    # 库中旧值可能未 sort_keys，解析后规范化再比哈希
+                    old = _loads(row[0], None)
+                    known = self._value_hash(json.dumps(
+                        _jsonable(old), ensure_ascii=False, sort_keys=True))
+                    self._state_hashes[cache_key] = known
+            if known == digest:
+                return False
             self.conn.execute(
                 "INSERT INTO resume_state(scan_id,key,value_json,updated_at)"
                 " VALUES(?,?,?,?) ON CONFLICT(scan_id,key) DO UPDATE SET"
                 " value_json=excluded.value_json, updated_at=excluded.updated_at",
-                (scan_id, str(key), _dumps(value), time.time()))
+                (scan_id, str(key), text, time.time()))
             self.conn.commit()
+            self._state_hashes[cache_key] = digest
+            return True
 
     def load_state(self, scan_id: str, key: str, default=None):
         with self._lock:
@@ -446,22 +488,73 @@ class ResumeStore:
                 " WHERE scan_id=? AND key=?", (scan_id, str(key))).fetchone()
         return _loads(row[0], default) if row else default
 
-    def record_finding(self, scan_id: str, finding) -> bool:
-        """存一条发现（指纹去重）；返回是否新增。"""
+    def _known_fingerprints(self, scan_id: str) -> set:
+        """该扫描已落盘的发现指纹集（首次一次 SELECT 预载，之后走缓存）。
+
+        调用方须持锁。引擎每模块全量重存发现时，旧发现命中缓存
+        直接跳过，不再逐条 INSERT OR IGNORE + commit（O(n²) 写）。
+        """
+        known = self._known_findings.get(scan_id)
+        if known is None:
+            known = {r[0] for r in self.conn.execute(
+                "SELECT fingerprint FROM resume_findings WHERE scan_id=?",
+                (scan_id,)).fetchall()}
+            self._known_findings[scan_id] = known
+        return known
+
+    @staticmethod
+    def _finding_payload(finding):
         if isinstance(finding, dict):
-            payload = finding
-        elif hasattr(finding, "to_dict"):
-            payload = finding.to_dict()
-        else:
-            payload = {"detail": str(finding)}
+            return finding
+        if hasattr(finding, "to_dict"):
+            return finding.to_dict()
+        return {"detail": str(finding)}
+
+    def record_finding(self, scan_id: str, finding) -> bool:
+        """存一条发现（指纹去重）；返回是否新增。
+
+        已存在（主键 scan_id+fingerprint）直接跳过：先查内存指纹
+        缓存，命中零 SQL 写；未命中才 INSERT OR IGNORE 落盘。
+        """
+        fingerprint = finding_fingerprint(finding)
         with self._lock:
+            known = self._known_fingerprints(scan_id)
+            if fingerprint in known:
+                return False
             cur = self.conn.execute(
                 "INSERT OR IGNORE INTO resume_findings"
                 "(scan_id,fingerprint,finding_json,created_at) VALUES(?,?,?,?)",
-                (scan_id, finding_fingerprint(finding), _dumps(payload),
-                 time.time()))
+                (scan_id, fingerprint,
+                 _dumps(self._finding_payload(finding)), time.time()))
             self.conn.commit()
+            known.add(fingerprint)
             return cur.rowcount > 0
+
+    def record_findings(self, scan_id: str, findings) -> int:
+        """批量增量落盘：只写新增发现，单次 commit。返回新增数。
+
+        供引擎每模块后全量传入 result.findings 时用——旧发现全部
+        命中指纹缓存跳过，复杂度从每模块 O(n) 写降为 O(新增) 写。
+        """
+        now = time.time()
+        added = 0
+        with self._lock:
+            known = self._known_fingerprints(scan_id)
+            for finding in findings or []:
+                fingerprint = finding_fingerprint(finding)
+                if fingerprint in known:
+                    continue
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO resume_findings"
+                    "(scan_id,fingerprint,finding_json,created_at)"
+                    " VALUES(?,?,?,?)",
+                    (scan_id, fingerprint,
+                     _dumps(self._finding_payload(finding)), now))
+                known.add(fingerprint)
+                added += cur.rowcount
+            if added:
+                self.conn.commit()
+        return added
 
     def findings(self, scan_id: str) -> list:
         with self._lock:
