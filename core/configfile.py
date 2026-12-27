@@ -135,7 +135,6 @@ _MIN_VALUES = {
     "monitor_runs": 1,
 }
 _MAX_VALUES = {
-    "threads": 256,
     "retries": 10,
     "timeout": 600.0,
     "max_urls": 1000000,

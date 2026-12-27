@@ -230,7 +230,7 @@ python main.py -h
 
 | 参数 | 说明 |
 |---|---|
-| `-t, --threads N` | 并发线程数，默认 10，上限 256 |
+| `-t, --threads N` | 并发线程数，默认 10，无上限 |
 | `--timeout SECONDS` | 请求超时，默认 10 秒 |
 | `--retries N` | 失败重试次数，默认 2 |
 | `--cookie COOKIE` | 指定 Cookie |

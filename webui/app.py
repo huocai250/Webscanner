@@ -40,7 +40,6 @@ SCANS = {}
 _SID_RE = re.compile(r"^[0-9a-f]{12}$")
 SCAN_TTL = 3600        # 已完成扫描在内存里的保留秒数
 MAX_SCANS = 200        # 兜底上限
-MAX_THREADS = 256
 MAX_URLS = 100000
 MAX_RATE = 1000.0
 REPORT_DIR = os.environ.get("WVS_REPORT_DIR", "webui_reports")
@@ -90,9 +89,10 @@ def _valid_sid(sid):
     return bool(_SID_RE.match(sid or ""))
 
 
-def _to_int(value, default, low, high):
+def _to_int(value, default, low, high=None):
     try:
-        return max(low, min(int(value), high))
+        v = int(value)
+        return max(low, v) if high is None else max(low, min(v, high))
     except (TypeError, ValueError):
         return default
 
@@ -359,7 +359,7 @@ def scan():
     _cleanup_scans()
     cfg = ScanConfig(
         target=target,
-        threads=_to_int(data.get("threads"), 10, 1, MAX_THREADS),
+        threads=_to_int(data.get("threads"), 10, 1),  # 线程无上限
         rate=_to_float(data.get("rate"), 0.0, 0.0, MAX_RATE),
         max_urls=_to_int(data.get("max_urls"), 50, 1, MAX_URLS),
         passive=bool(data.get("passive", False)),

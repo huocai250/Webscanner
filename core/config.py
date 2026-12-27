@@ -346,16 +346,19 @@ class ScanConfig:
 # ---- 参数校验（第四批 16）-------------------------------------------
 # 此前 CLI/配置文件只做类型转换：--timeout -5、--delay -1、--rate -10、
 # --max-urls -3、--concurrency 100000 都照单全收，轻则行为怪异
-# （负延迟/负超时让请求层直接抛错或忙等），重则一上来开十万线程
-# 把本机拖垮。入口处统一校验，越界直接报错停扫，不静默钳制——
+# （负延迟/负超时让请求层直接抛错或忙等）。入口处统一校验，
+# 越界直接报错停扫，不静默钳制（threads 例外：用户要求无上限，
+# 只校验 >=1 的整数，开多少线程由用户自己负责）——
 # 用户写错了就该知道，而不是扫出一个和预期完全不同的结果。
+# 仅模块级/分布式并发上限，与 -t/--threads 无关（threads 无上限）
 MAX_THREADS = 256
 MAX_CONCURRENCY = 64
 
-# 字段 -> (下限, 上限, 下限是否开区间, 说明)；0 表示不限制的字段下限为 0
+# 字段 -> (下限, 上限, 下限是否开区间, 说明)；上限 None = 无上限（threads）；
+# 0 表示不限制的字段下限为 0
 _NUMERIC_RULES = {
     "timeout": (0.0, 600.0, True, "请求超时秒数"),
-    "threads": (1, MAX_THREADS, False, "并发线程数"),
+    "threads": (1, None, False, "并发线程数（无上限）"),
     "retries": (0, 10, False, "失败重试次数"),
     "delay": (0.0, 60.0, False, "每请求延迟秒数"),
     "jitter": (0.0, 60.0, False, "随机抖动秒数"),
@@ -402,8 +405,9 @@ def validate_numeric(name: str, value) -> None:
         raise ConfigError(f"参数 {name}（{desc}）不能是 {value}（非有限数）")
     if name in _INT_FIELDS and int(value) != value:
         raise ConfigError(f"参数 {name}（{desc}）需要整数，实际为 {value!r}")
-    if (value <= lo if lo_open else value < lo) or value > hi:
-        bound = f"({lo}, {hi}]" if lo_open else f"[{lo}, {hi}]"
+    if (value <= lo if lo_open else value < lo) or (hi is not None and value > hi):
+        bound = (f"({lo}, ∞)" if lo_open else f"[{lo}, ∞)") if hi is None else \
+            (f"({lo}, {hi}]" if lo_open else f"[{lo}, {hi}]")
         raise ConfigError(
             f"参数 {name}（{desc}）超出合法范围 {bound}，实际为 {value!r}")
 

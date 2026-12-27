@@ -19,13 +19,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Iterable, List, Optional
 from urllib.parse import urljoin, urlparse
 
-from core.config import MAX_THREADS, ScanConfig, USER_AGENTS
+from core.config import ScanConfig, USER_AGENTS
 from core.result import ScanResult
 from core import evidence as evidence_mod
 from core.proxy_pool import ProxyPool
 from core.oob import build_oob
 
-# 线程数硬上限见 core.config.MAX_THREADS（入口校验与此处钳制共用）
 from core.store import SessionStore
 from core.colors import log
 from utils.ratelimit import RateLimiter, polite_delay
@@ -97,10 +96,10 @@ def build_adapter(cfg: ScanConfig) -> requests.adapters.HTTPAdapter:
       - pool_block=True：池满时等待空闲连接，而非丢弃并新建
         （urllib3 默认会打 "Connection pool is full" 并绕过池子）
     """
-    threads = max(1, min(int(getattr(cfg, "threads", 10) or 10), MAX_THREADS))
+    threads = max(1, int(getattr(cfg, "threads", 10) or 10))  # -t 无上限
     return requests.adapters.HTTPAdapter(
-        pool_connections=max(16, min(threads * 2, 128)),
-        pool_maxsize=max(32, min(threads * 2, 512)),
+        pool_connections=max(16, threads * 2),
+        pool_maxsize=max(32, threads * 2),
         pool_block=True,
         max_retries=0,               # 重试逻辑自己处理
     )
@@ -432,8 +431,9 @@ class BaseScanner:
         self.session = ctx.session
         self.target = self.config.normalized_target().rstrip("/")
         self.timeout = self.config.timeout
-        # 线程数统一收敛：0 会让 ThreadPoolExecutor 直接抛错，过大则拖垮本机
-        self.threads = max(1, min(int(self.config.threads or 1), MAX_THREADS))
+        # 线程数只兜底下限：0 会让 ThreadPoolExecutor 直接抛错；
+        # 上限不设（-t 无上限，开多少由用户负责）
+        self.threads = max(1, int(self.config.threads or 1))
 
     # ---- 网络层 ------------------------------------------------------
     # 重定向状态码：301/302/303 按浏览器/requests 惯例把非 GET/HEAD

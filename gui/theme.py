@@ -53,10 +53,11 @@ GRADE_COLOR = {
 # ---------------------------------------------------------------------------
 
 
-def _to_int(value, default, low, high):
-    """把输入框内容转成区间内的整数，非法输入回落到默认值。"""
+def _to_int(value, default, low, high=None):
+    """把输入框内容转成区间内的整数，非法输入回落到默认值；high=None 无上限。"""
     try:
-        return max(low, min(int(str(value).strip()), high))
+        v = int(str(value).strip())
+        return max(low, v) if high is None else max(low, min(v, high))
     except (TypeError, ValueError):
         return default
 

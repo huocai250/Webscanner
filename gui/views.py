@@ -260,7 +260,7 @@ class ViewMixin:
             ttk.Spinbox(box, from_=lo, to=hi, textvariable=var).grid(
                 row=1, column=0, sticky="ew", pady=(2, 0))
 
-        cell(0, 0, "并发线程", self.threads_var, 1, 64)
+        cell(0, 0, "并发线程（无上限）", self.threads_var, 1, 1000000)
         cell(0, 1, "限速(req/s)", self.rate_var, 0, 1000)
         cell(1, 0, "最大爬取 URL", self.max_urls_var, 1, 100000)
         cell(1, 1, "超时(秒)", self.timeout_var, 1, 300)

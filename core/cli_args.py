@@ -64,7 +64,7 @@ def parse_args():
 
     net = p.add_argument_group("网络")
     net.add_argument("-t", "--threads", type=_num_type("threads", int),
-                    help="并发线程数（默认 10，上限 256）")
+                    help="并发线程数（默认 10，无上限）")
     net.add_argument("--timeout", type=_num_type("timeout", float), help="请求超时秒数（默认 10）")
     net.add_argument("--retries", type=_num_type("retries", int), help="失败重试次数（默认 2）")
     net.add_argument("--cookie", help="Cookie 字符串: key=val;key2=val2")

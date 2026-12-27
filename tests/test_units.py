@@ -2497,8 +2497,9 @@ def test_param_validation():
                      ["--timeout", "nan"], ["--delay", "-1"],
                      ["--jitter", "-1"], ["--rate", "-10"],
                      ["--max-urls", "-3"], ["--max-depth", "-1"],
-                     ["--max-requests", "-1"], ["--threads", "99999"],
-                     ["--threads", "0"], ["--retries", "-1"],
+                     ["--max-requests", "-1"],
+                     ["--threads", "0"], ["--threads", "-5"],
+                     ["--retries", "-1"],
                      ["--parallel-workers", "100000"],
                      ["--max-combos", "-1"], ["--max-endpoints", "0"],
                      ["--dump-limit", "-1"], ["--concurrency", "100000"],
@@ -2532,7 +2533,7 @@ def test_param_validation():
 
     # 配置文件：极大值/NaN 同样报错
     import tempfile
-    for text in ("[scanner]\nthreads = 99999\n",
+    for text in ("[scanner]\nthreads = 0\n",
                  "[scanner]\ntimeout = nan\n",
                  "[scanner]\ndelay = -1\n",
                  "[scanner]\nrate = inf\n"):
@@ -2549,13 +2550,26 @@ def test_param_validation():
 
     # 程序化入口：validate_config / run_batch 并发
     for kw in ({"timeout": -1}, {"delay": -0.5}, {"rate": -1},
-               {"max_urls": 0}, {"threads": 100000}):
+               {"max_urls": 0}, {"threads": 0}):
         try:
             validate_config(ScanConfig("http://x", **kw))
         except ConfigError:
             pass
         else:
             raise AssertionError(f"validate_config 未报错: {kw}")
+    # threads 无上限：CLI / 配置文件 / 程序化入口大值均放行
+    validate_config(ScanConfig("http://x", threads=100000))
+    sys.argv = ["main.py", "http://example.com", "--threads", "99999"]
+    try:
+        assert cli.parse_args().threads == 99999
+    finally:
+        sys.argv = old_argv
+    p = tempfile.NamedTemporaryFile("w", suffix=".cfg", delete=False)
+    p.write("[scanner]\nthreads = 99999\n"); p.close()
+    try:
+        assert load_config_file(p.name)["threads"] == 99999
+    finally:
+        os.unlink(p.name)
     assert validate_concurrency(3) == 3
     try:
         run_batch(ScanConfig("http://x"), ["http://x"], concurrency=100000)

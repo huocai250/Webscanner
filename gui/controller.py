@@ -383,7 +383,7 @@ class ControllerMixin:
 
         cfg = self._base_config()
         cfg.target = target
-        cfg.threads = _to_int(self.threads_var.get(), 10, 1, 64)
+        cfg.threads = _to_int(self.threads_var.get(), 10, 1)  # 线程无上限
         cfg.rate = _to_float(self.rate_var.get(), 0.0, 0.0, 1000.0)
         cfg.max_urls = _to_int(self.max_urls_var.get(), 100, 1, 100000)
         cfg.timeout = _to_float(self.timeout_var.get(), 10.0, 1.0, 300.0)
