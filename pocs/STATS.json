@@ -1,16 +1,16 @@
 {
-  "total": 11864,
-  "runnable": 11861,
+  "total": 11862,
+  "runnable": 11859,
   "severity": {
     "high": 2446,
     "critical": 2093,
     "low": 471,
     "medium": 2338,
-    "info": 4514,
+    "info": 4512,
     "unknown": 2
   },
   "sources": {
-    "nuclei": 11834,
+    "nuclei": 11832,
     "builtin": 30
   }
 }
