@@ -33,3 +33,88 @@ http:
         group: 1
         regex:
           - "pvemanagerlib\\.js\\?(ver=[0-9.]+-[0-9]+)"
+---
+id: wvs-activemq-cve-2026-149118
+info:
+  name: Apache ActiveMQ Classic WebSocket 未授权 RCE (CVE-2026-149118) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 ActiveMQ Classic 控制台暴露的版本。5.14.0-5.19.12 与 6.0.0-6.4.0
+    在启用 ws/wss transportConnector 且可达时，WebSocket 子协议协商未限制
+    transport factory 选择，未授权即可远程代码执行；修复版 5.19.13 / 6.4.1。
+    本模板只做指纹/版本检测，不发送 WebSocket 升级或任何利用载荷；控制台
+    需登录时版本不可见、不会命中，未命中不等于安全，需在主机上核对 broker
+    版本与 activemq.xml 是否启用 ws/wss 连接器。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-149118
+    - https://corgea.com/research/activemq-websocket-subprotocol-pre-auth-rce-cve-2026-149118-december-2026
+  tags: cve,cve2026,activemq,apache,rce,version-check
+  metadata:
+    product: [activemq]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/admin/"
+      - "{{BaseURL}}/"
+    stop-at-first-match: true
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "Apache ActiveMQ"
+      - type: regex
+        part: body
+        regex:
+          - "(?i)Version</td>\\s*<td>\\s*<b>(5\\.(?:1[4-8]\\.\\d+|19\\.(?:[0-9]|1[0-2]))|6\\.(?:[0-3]\\.\\d+|4\\.0))</b>"
+          - "(?i)ActiveMQ[^<]{0,80}Version[:\\s]+(5\\.(?:1[4-8]\\.\\d+|19\\.(?:[0-9]|1[0-2]))|6\\.(?:[0-3]\\.\\d+|4\\.0))\\b"
+        condition: or
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "(?i)Version</td>\\s*<td>\\s*<b>([0-9.]+)</b>"
+---
+id: wvs-hestiacp-cve-2026-160185
+info:
+  name: HestiaCP FTP 路径命令注入提权 (CVE-2026-160185) 版本检测
+  author: huocai250
+  severity: critical
+  category: 权限提升
+  description: |
+    检测 HestiaCP 登录页静态资源 URL 暴露的版本（?v=<VERSION>）。
+    1.10.0-1.10.5 的 v-change-web-domain-ftp-path 未校验 ftp_path，
+    普通面板用户（有 Web 域名与 FTP 账号）可命令注入以 root 执行；
+    1.10.6 修复该问题（含同批 CVE-2026-160184），但 1.10.9 及更早
+    仍有后续批次漏洞，建议直接升 1.10.11。本模板只做指纹/版本检测，
+    不登录、不发送注入载荷；DEBUG_MODE 等非发布安装不打印版本时不会
+    命中，未命中不等于安全，需在主机上核对 dpkg -s hestia 版本。
+  reference:
+    - https://github.com/hestiacp/hestiacp/security/advisories/GHSA-jhgf-cvhh-vr4x
+    - https://kyberkit.com/en/articles/hestiacp-cve-2026-160185-ftp-account-to-root
+  tags: cve,cve2026,hestiacp,hestia,panel,privesc,version-check
+  metadata:
+    product: [hestiacp, hestia]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/login/"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "Hestia Control Panel"
+      - type: regex
+        part: body
+        regex:
+          - "\\?v=(1\\.10\\.[0-5])\\b"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "\\?v=([0-9.]+)"
