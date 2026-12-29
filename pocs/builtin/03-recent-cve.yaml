@@ -118,3 +118,130 @@ http:
         group: 1
         regex:
           - "\\?v=([0-9.]+)"
+---
+id: wvs-papercut-cve-2026-160619
+info:
+  name: PaperCut NG/MF 反序列化 RCE 链 (CVE-2026-160619 等 7 个) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 PaperCut NG/MF 登录页暴露的版本。2026-12-28 厂商公告 7 个漏洞
+    (CVE-2026-160616~160621、CVE-2026-150054)，其中 CVE-2026-160619
+    Java 反序列化与 CVE-2026-160620 Unicode 提权均为 CVSS 9.2，已有针对
+    互联网暴露服务器的定向攻击且可链式 RCE。受影响：26.x <=26.0.7、
+    25.x <=25.0.14、24.x 及更早（无修复）；修复版 26.0.8 / 25.0.15
+    (Linux/macOS 建议直接升 26.0.8)。本模板只做指纹/版本检测，不发送
+    任何利用载荷；登录页不打印版本时不会命中，未命中不等于安全，
+    需在管理界面 About > Version info 核对版本。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-160619
+    - https://ar.tenable.com/blog/frequently-asked-questions-about-papercut-ngmf-zero-day-vulnerabilities
+  tags: cve,cve2026,papercut,rce,version-check
+  metadata:
+    product: [papercut]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/user"
+      - "{{BaseURL}}/admin"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "PaperCut"
+      - type: regex
+        part: body
+        regex:
+          - "(?i)(?:version|ver\\.?|v)\\s*[:]?\\s*(26\\.0\\.[0-7]|25\\.0\\.(?:[0-9]|1[0-4])|2[0-4]\\.[0-9]+\\.[0-9]+)\\b"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "(?i)(?:version|ver\\.?|v)\\s*[:]?\\s*([0-9]+\\.[0-9]+\\.[0-9]+)\\b"
+---
+id: wvs-sonicwall-sma-cve-2026-152654
+info:
+  name: SonicWall SMA1000 管理 API 认证绕过 (CVE-2026-152654) 版本检测
+  author: huocai250
+  severity: critical
+  category: 认证绕过
+  description: |
+    检测 SonicWall SMA1000 (6210/7210/8200v) 暴露的固件构建号。
+    12.4.3-03670 及更早 12.4.x 构建的管理控制台 REST API 可未授权绕过
+    认证、读写设备配置，CVSS 9.8，2026-12-28 已列入 CISA KEV（在野利用）；
+    修复构建 12.4.3-04052，12.5.x 与 SMA 100 系列不受影响。本模板只做
+    指纹/版本检测，不调用管理 API、不发送绕过载荷；页面不打印构建号时
+    不会命中，未命中不等于安全，需在控制台核对固件版本。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-152654
+    - https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+  tags: cve,cve2026,sonicwall,sma,auth-bypass,kev,version-check
+  metadata:
+    product: [sonicwall, sma]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+      - "{{BaseURL}}/workplace/home.action"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "SonicWall"
+      - type: regex
+        part: body
+        regex:
+          - "12\\.4\\.[0-3]-0[0-3][0-9]{3}\\b"
+    extractors:
+      - type: regex
+        part: body
+        group: 0
+        regex:
+          - "12\\.[0-9]+\\.[0-9]+-[0-9]+\\b"
+---
+id: wvs-movabletype-cve-2026-139968
+info:
+  name: Movable Type 未授权 Perl 代码执行 (CVE-2026-139968) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 Movable Type 登录页暴露的版本。Listing Framework / Data API
+    代码注入可未授权执行 Perl 代码，CVSS 9.8，厂商已观察到在野攻击，
+    2026-12-28 列入 CISA KEV。受影响 5.1 起未修复版本；修复版
+    9.3.3 / 9.0.13 / 8.8.9（Premium 另有 2.21）。本模板只做指纹/版本
+    检测，不调用 Data API、不发送注入载荷；登录页不打印版本时不会
+    命中，未命中不等于安全，需在后台核对版本。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-139968
+    - https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+  tags: cve,cve2026,movable-type,sixapart,rce,kev,version-check
+  metadata:
+    product: [movable_type, movable-type]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/mt/admin"
+      - "{{BaseURL}}/cgi-bin/mt/mt.cgi"
+      - "{{BaseURL}}/mt/mt.cgi"
+      - "{{BaseURL}}/mt.cgi"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "Movable Type"
+      - type: regex
+        part: body
+        regex:
+          - "Movable Type[^<]{0,40}?(9\\.3\\.[0-2]|9\\.0\\.(?:[0-9]|1[0-2])|8\\.8\\.[0-8]|8\\.[0-7]\\.[0-9]+|9\\.[12]\\.[0-9]+|[5-7]\\.[0-9]+\\.[0-9]+)\\b"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "Movable Type[^<]{0,40}?([0-9]+\\.[0-9]+\\.[0-9]+)\\b"

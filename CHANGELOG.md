@@ -2,6 +2,11 @@
 
 ## 未发布
 
+### 🧪 每日 CVE 检测更新（2026-12-30）
+- 同步 nuclei-templates 上游 main（38ca652，v10.5.5 之后）新增模板 9 个：CVE-2026-102738（NPMplus 路径穿越）、CVE-2026-108107（PHPNuxBill SQL 注入）、CVE-2026-11964（WordPress User Registration 认证绕过）、CVE-2026-150156（OpenCloud 代理认证绕过）、CVE-2026-156125（Snipe-IT 认证绕过）、Milvus 未授权配置泄露、LubeLogger/Quickwit/Warpgate 面板指纹；另同步 3 个实质更新（IBM API Connect 大小写匹配修复、CVE-2024-5806、CVE-2026-110355），跳过 3667 个仅 EPSS/签名元数据的 churn 更新
+- 新增内置版本检测模板 3 个：PaperCut NG/MF CVE-2026-160619 等 7 个漏洞（26.x ≤26.0.7 / 25.x ≤25.0.14 / 24.x 及更早，修复 26.0.8 / 25.0.15）、SonicWall SMA1000 CVE-2026-152654（12.4.x ≤12.4.3-03670，KEV，修复 12.4.3-04052）、Movable Type CVE-2026-139968（修复 9.3.3 / 9.0.13 / 8.8.9，KEV）；均为指纹/版本检测，不发送利用载荷
+- 模板总数 11892 → 11904（nuclei 11869、builtin 35）
+
 ### 🧪 每日 CVE 检测更新（2026-12-29）
 - 新增内置版本检测模板 2 个：Apache ActiveMQ Classic CVE-2026-149118（5.14.0-5.19.12 / 6.0.0-6.4.0，WebSocket 未授权 RCE）、HestiaCP CVE-2026-160185（1.10.0-1.10.5，FTP 路径命令注入提权）；均为指纹/版本检测，不发送利用载荷
 - nuclei-templates 上游仍为 v10.5.5（其后仅 EPSS/签名/checksum/WordPress 插件版本等 chore 提交），无新模板同步

@@ -9,7 +9,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Modules" src="https://img.shields.io/badge/modules-90-orange">
-  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11892-red">
+  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11904-red">
 </p>
 
 > **仅供授权渗透测试与安全研究使用。** 未经目标系统所有者书面授权，不得对任何系统进行扫描或验证。
