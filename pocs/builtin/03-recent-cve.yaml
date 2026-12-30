@@ -245,3 +245,155 @@ http:
         group: 1
         regex:
           - "Movable Type[^<]{0,40}?([0-9]+\\.[0-9]+\\.[0-9]+)\\b"
+---
+id: wvs-vcenter-cve-2026-149566
+info:
+  name: VMware vCenter sendmail 命令注入 (CVE-2026-149566) 版本检测
+  author: huocai250
+  severity: high
+  category: 远程代码执行
+  description: |
+    通过 vCenter SOAP 服务的 RetrieveServiceContent 标准版本查询读取
+    fullName 中的版本与 build 号。sendmail 工作流命令注入可让持有
+    管理员权限的网络攻击者在 vCenter 上执行任意命令，CVSS 7.2，
+    2026-12-30 列入 CISA KEV（在野利用，联邦修复期限 2027-01-02）。
+    受影响：8.0 早于 8.0 U3n (build 26005925)、9.0.x 早于 9.0.2.0400
+    (build 26013648)、9.1.x 早于 9.1.2.0100 (build 26005978)；
+    VCF 5.x 需异步补丁升至 8.0 U3n，Telco 产品按 KB467817 处理，
+    厂商无 workaround。本模板只做指纹/版本检测，不发送命令注入
+    载荷；SOAP 端点不可达或不返回 build 时不会命中，未命中不等于
+    安全，需在 vSphere Client 摘要页或 VAMI 核对版本与 build。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-149566
+    - https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+  tags: cve,cve2026,vmware,vcenter,rce,kev,version-check
+  metadata:
+    product: [vcenter, vmware]
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/sdk/"
+    headers:
+      Content-Type: text/xml; charset=utf-8
+    body: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+         <soap:Header>
+            <operationID>00000001-00000001</operationID>
+         </soap:Header>
+         <soap:Body>
+            <RetrieveServiceContent xmlns="urn:internalvim25">
+               <_this xsi:type="ManagedObjectReference" type="ServiceInstance">ServiceInstance</_this>
+            </RetrieveServiceContent>
+         </soap:Body>
+      </soap:Envelope>
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "VMware vCenter Server"
+      - type: regex
+        part: body
+        regex:
+          - "VMware vCenter Server 8\\.0\\.[0-9]+ build-(?:[0-9]{1,7}|2[0-5][0-9]{6}|2600[0-4][0-9]{3}|26005[0-8][0-9]{2}|260059[0-1][0-9]|2600592[0-4])\\b"
+          - "VMware vCenter Server 9\\.0\\.[0-9]+ build-(?:[0-9]{1,7}|2[0-5][0-9]{6}|2600[0-9]{4}|2601[0-2][0-9]{3}|26013[0-5][0-9]{2}|260136[0-3][0-9]|2601364[0-7])\\b"
+          - "VMware vCenter Server 9\\.1\\.[0-9]+ build-(?:[0-9]{1,7}|2[0-5][0-9]{6}|2600[0-4][0-9]{3}|26005[0-8][0-9]{2}|260059[0-6][0-9]|2600597[0-7])\\b"
+        condition: or
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "<fullName>(VMware vCenter Server [^<]+)</fullName>"
+---
+id: wvs-teamcity-cve-2026-111094
+info:
+  name: JetBrains TeamCity 未授权 RCE (CVE-2026-111094) 版本检测
+  author: huocai250
+  severity: high
+  category: 远程代码执行
+  description: |
+    检测 TeamCity 登录页页脚暴露的版本。build messages 协议白名单
+    绕过可让未授权远程攻击者在 TeamCity 服务器上执行代码
+    (CWE-502，厂商 CVSS 8.1 / NVD 9.8)，2026-12-28 VulnCheck
+    传感器已观察到利用尝试。受影响：2026.2 之前版本，其中
+    2026.1 线需升 2026.1.4、2025.11 线需升 2025.11.8，更早版本
+    均受影响；注意 2026 年 12 月的补丁插件修的是另一个漏洞
+    CVE-2026-136858，装了插件不等于本漏洞已修复。本模板只做
+    指纹/版本检测，不发送 build messages 或任何利用载荷；登录页
+    不打印版本时不会命中，未命中不等于安全，需在 Administration
+    > Updates 核对版本。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-111094
+    - https://www.jetbrains.com/privacy-security/issues-fixed/
+  tags: cve,cve2026,teamcity,jetbrains,rce,version-check
+  metadata:
+    product: [teamcity]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/login.html"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "TeamCity"
+      - type: regex
+        part: body
+        regex:
+          - "Version</span> (?:20(?:[0-1][0-9]|2[0-4])\\.[0-9]+(?:\\.[0-9]+)?|2025\\.(?:[0-9]|10)\\.[0-9]+|2025\\.11\\.[0-7]|2026\\.1\\.[0-3]) \\(build"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "Version</span> ([0-9.]+) \\(build"
+---
+id: wvs-langfuse-cve-2026-160460
+info:
+  name: Langfuse Worker 远程代码执行 (CVE-2026-160460) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 Langfuse 未授权健康检查接口 /api/public/health 返回的版本。
+    数据集批量动作的原型污染链 (CWE-1321) 可让有数据集编辑权限的
+    认证用户在 langfuse-worker 上执行任意代码，CVSS 9.4，
+    2026-12-30 公开披露（云端曾被演示）。受影响：自托管
+    3.140.0-3.227.2 与 4.0.0-4.105.0；修复版 3.227.3 / 4.106.0，
+    升级后须重启全部 worker 进程，临时缓解可设
+    QUEUE_CONSUMER_BATCH_ACTION_QUEUE_IS_ENABLED=false。本模板只做
+    指纹/版本检测，不登录、不发送数据集或原型污染载荷；健康检查
+    接口被反代拦截或不返回版本时不会命中，未命中不等于安全，
+    需核对 langfuse-web 与 langfuse-worker 镜像版本。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-160460
+    - https://github.com/langfuse/langfuse/releases/tag/v4.106.0
+    - https://github.com/langfuse/langfuse/releases/tag/v3.227.3
+  tags: cve,cve2026,langfuse,rce,version-check
+  metadata:
+    product: [langfuse]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/api/public/health"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - '"status":"OK"'
+          - '"status": "OK"'
+        condition: or
+      - type: regex
+        part: body
+        regex:
+          - "\"version\"\\s*:\\s*\"(3\\.(?:1[4-9][0-9]|2[0-1][0-9]|22[0-6])\\.[0-9]+|3\\.227\\.[0-2]|4\\.(?:[0-9]|[1-9][0-9]|10[0-5])\\.[0-9]+)\""
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "\"version\"\\s*:\\s*\"([0-9.]+)\""
