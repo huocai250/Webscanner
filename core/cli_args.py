@@ -316,6 +316,15 @@ def parse_args():
     v15.add_argument("--crtsh-timeout",
                      type=_num_type("crtsh_timeout", float), metavar="SEC",
                      help="crt.sh 查询超时秒数（默认 15）")
+    v15.add_argument("--recursive-subdomains", action="store_true",
+                     help="存活子域名自动作为新目标递归全流程扫描"
+                          "（passive 下不递归；遵守 --no-exploit/--redact）")
+    v15.add_argument("--recursive-depth",
+                     type=_num_type("recursive_depth", int), metavar="N",
+                     help="子域递归层数（默认 1，只扫一层子域，最大 5）")
+    v15.add_argument("--recursive-max",
+                     type=_num_type("recursive_max_targets", int), metavar="N",
+                     help="递归子目标总数上限（默认 50，防爆）")
     v15.add_argument("--subdomain-max",
                      type=_num_type("subdomain_max_candidates", int),
                      metavar="N", help="子域名候选上限（默认 600）")

@@ -170,6 +170,10 @@ python main.py https://example.com -y --passive
 # 纯检测模式：关闭利用级验证
 python main.py https://example.com -y --no-exploit
 
+# 子域递归：存活子域名自动作为新目标全流程扫描（默认 1 层、最多 50 个）
+python main.py https://example.com -y --recursive-subdomains
+python main.py https://example.com -y --recursive-subdomains --recursive-depth 2 --recursive-max 20
+
 # 只保留高危及以上发现
 python main.py https://example.com -y --min-severity high
 
@@ -264,6 +268,9 @@ python main.py -h
 | `--parallel` | 被动模块并行执行 |
 | `--parallel-workers N` | 并行模块数，默认 6 |
 | `--no-exploit` | 关闭利用级验证，保留纯检测 |
+| `--recursive-subdomains` | 存活子域名自动递归全流程扫描（passive 下不递归，遵守 `--no-exploit`/`--redact`，显式 `--scope` 时不越界） |
+| `--recursive-depth N` | 子域递归层数，默认 1，最大 5 |
+| `--recursive-max N` | 递归子目标总数上限，默认 50 |
 | `--min-severity LEVEL` | 只保留指定等级及以上发现：`low`、`medium`、`high`、`critical`；默认 `medium` |
 | `--no-http-capture` | 不在发现中附带请求/响应报文 |
 | `--no-chains` | 关闭攻击链组装与 pivot |

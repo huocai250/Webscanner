@@ -110,9 +110,16 @@ class SubdomainScanner(BaseScanner):
                      evidence=(f"候选来源: 字典 {sources.get('dict', 0)} 个、"
                                f"crt.sh {sources.get('crtsh', 0)} 个"),
                      url=base, confidence="信息", tag=f"subdomain:{base}")
-            # 存活子域登记为已发现资产线索（不自动对其发起扫描：
-            # 作用域外主机仍被框架拦截，见模块 docstring）
-            for host, _ip in sorted(found):
+            # 存活子域登记为已发现资产；开启 --recursive-subdomains 时
+            # 由 core.recursive 在本轮扫描后逐个作为新目标全流程扫描，
+            # 未开启时仅作线索登记，不自动发起扫描。
+            hosts = [h for h, _ip in sorted(found)]
+            known = getattr(self.ctx.result, "discovered_subdomains", None)
+            if known is not None:
+                for host in hosts:
+                    if host not in known:
+                        known.append(host)
+            for host in hosts:
                 self.ctx.add_discovered_url(f"https://{host}/")
         else:
             log("INFO", "  未发现存活子域名")

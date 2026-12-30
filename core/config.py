@@ -232,6 +232,9 @@ class ScanConfig:
     crtsh_enabled: bool = True          # crt.sh 证书透明日志查询（子域名）
     crtsh_timeout: float = 15.0         # crt.sh 查询超时秒数
     subdomain_max_candidates: int = 600  # 子域名候选上限（防 CT 日志爆量）
+    recursive_subdomains: bool = False  # 存活子域自动递归扫描（--recursive-subdomains）
+    recursive_depth: int = 1            # 递归层数（1=只扫一层子域）
+    recursive_max_targets: int = 50     # 递归子目标总数上限（防爆）
     port_spec: str | None = None        # 自定义端口，如 "22,80,8000-8010"
     dirbust_level: str = "standard"     # 目录字典分级 quick/standard/deep
     dirbust_depth: int = 2              # 目录递归总层数（<=1 不递归）
@@ -382,6 +385,8 @@ _NUMERIC_RULES = {
     "max_evidence": (20, 100000, False, "报文缓冲条数"),
     "crtsh_timeout": (0.0, 600.0, True, "crt.sh 查询超时秒数"),
     "subdomain_max_candidates": (1, 100000, False, "子域名候选上限"),
+    "recursive_depth": (1, 5, False, "子域递归层数"),
+    "recursive_max_targets": (1, 10000, False, "子域递归子目标上限"),
     "dirbust_depth": (0, 10, False, "目录递归总层数"),
     "dirbust_max_requests": (1, 1000000, False, "目录枚举请求上限"),
     "incremental_near": (0, 64, False, "增量 simhash 近重复阈值"),

@@ -146,6 +146,7 @@ class ScanResult:
         self.request_count = 0                # 统计发出的请求数
         self.chains: List[Dict] = []          # 攻击链（v13）
         self.error: Optional[str] = None      # 批量扫描单目标失败原因
+        self.discovered_subdomains: List[str] = []  # 存活子域（递归扫描输入）
 
     def add(self, category: str, severity: str, detail: str,
             evidence: str = "", url: str = "",

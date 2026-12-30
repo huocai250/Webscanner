@@ -128,6 +128,10 @@ def build_config(args, target: str) -> ScanConfig:
     ov("dict_dir", getattr(args, "dict_dir", None))
     ov("crtsh_timeout", getattr(args, "crtsh_timeout", None))
     ov("subdomain_max_candidates", getattr(args, "subdomain_max", None))
+    ov("recursive_depth", getattr(args, "recursive_depth", None))
+    ov("recursive_max_targets", getattr(args, "recursive_max", None))
+    if getattr(args, "recursive_subdomains", False):
+        cfg.recursive_subdomains = True
     ov("port_spec", getattr(args, "port_spec", None))
     ov("dirbust_level", getattr(args, "dirbust_level", None))
     ov("dirbust_depth", getattr(args, "dirbust_depth", None))
@@ -462,13 +466,30 @@ def run_single(args):
     log("INFO", f"时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
     def scan_once():
-        result = run_scan(cfg, verbose=True)
+        if getattr(cfg, "recursive_subdomains", False) and not cfg.passive:
+            from core.recursive import run_recursive
+            result, children = run_recursive(cfg, verbose=True)
+        else:
+            if getattr(cfg, "recursive_subdomains", False) and cfg.passive:
+                log("SKIP", "被动模式：--recursive-subdomains 不生效")
+            result, children = run_scan(cfg, verbose=True), {}
         raw(f"\n{Colors.PURPLE}{'─'*55}{Colors.RESET}")
         print_terminal(result)
         # 监控模式下完成通知改由新增发现告警承担，避免每轮刷屏
         save_reports(cfg, result, notify=not cfg.monitor_interval)
         if cfg.db_path or cfg.diff_scan:
             _persist(cfg, result)
+        for child_target, child in children.items():
+            raw(f"\n{Colors.PURPLE}{'─'*55}{Colors.RESET}")
+            raw(f"{Colors.BOLD}▶ 子域递归结果: {child_target}{Colors.RESET}")
+            if getattr(child, "error", None):
+                raw(f"  {Colors.RED}扫描失败: {child.error}{Colors.RESET}")
+                continue
+            print_terminal(child)
+            save_reports(cfg, child, suffix=safe_host(child_target),
+                         notify=False)
+            if cfg.db_path:
+                _persist(cfg, child)
         return result
 
     if cfg.monitor_interval:
@@ -538,6 +559,22 @@ def run_targets_file(args):
         raw(f"  {tgt}  →  风险 {res.risk_score()}/100 [{res.risk_grade()}]  "
             f"(C:{s['CRITICAL']} H:{s['HIGH']} M:{s['MEDIUM']} L:{s['LOW']})")
         save_reports(base, res, suffix=safe_host(tgt))
+        if getattr(base, "recursive_subdomains", False) and not base.passive:
+            from core.batch import _cfg_for
+            from core.recursive import run_recursive
+            _root, children = run_recursive(
+                _cfg_for(base, tgt), verbose=False, root_result=res)
+            for child_target, child in children.items():
+                if getattr(child, "error", None):
+                    raw(f"  {child_target}  →  {Colors.RED}递归扫描失败: "
+                        f"{child.error}{Colors.RESET}")
+                    continue
+                cs = child.summary()
+                raw(f"  {child_target}  →  风险 {child.risk_score()}/100 "
+                    f"[{child.risk_grade()}]  (C:{cs['CRITICAL']} "
+                    f"H:{cs['HIGH']} M:{cs['MEDIUM']} L:{cs['LOW']})")
+                save_reports(base, child, suffix=safe_host(child_target),
+                             notify=False)
     colors.close()
 
 
