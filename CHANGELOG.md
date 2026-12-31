@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### 🧪 每日 CVE 检测更新（2027-01-01）
+- nuclei-templates 上游 main（8a6c3a6b）自昨日同步点 83c103e4 后仅 6 个 chore 提交（EPSS/KEV 标签/签名/checksum），无新增模板；同步其中 3 个实质元数据更新：CVE-2022-4375（Mingsoft MCMS SQL 注入）、CVE-2026-63189（Dialoqbase 路径穿越）、CVE-2026-68524（Apache OFBiz RCE）加 vkev 标签，跳过 4171 个仅 EPSS/签名 churn 的文件
+- 新增内置版本检测模板 1 个：HaloPSA CVE-2026-160777 / CVE-2026-160778（Halo2Shell 未授权认证绕过/RCE，2026-12-31 列入 CISA KEV；自托管 stable <2.250.115、beta 2.251.0-<2.264.9，修复 2.250.115 / 2.264.9，经未授权 /api/InstanceInfo 读取 app_version）；为指纹/版本检测，不发送利用载荷
+- 近 48h 其余 KEV 新增（PaperCut、Trellix HX、vCenter 等 2026-12-30 批次）已在昨日更新中处理或说明未收理由，本轮无其他可可靠版本检测的新增
+- 模板总数 11907 → 11908（nuclei 11869、builtin 39）
+
 ### 🧪 每日 CVE 检测更新（2026-12-31）
 - nuclei-templates 上游 main（83c103e4）自昨日同步点 38ca652 后仅 6 个 chore 提交（EPSS/KEV 标签/签名/checksum），无新增模板；同步其中 1 个实质元数据更新：CVE-2026-156569（Webmin 认证绕过）加 vkev 标签，跳过 3736 个仅 EPSS/签名 churn 的文件
 - 新增内置版本检测模板 3 个：VMware vCenter CVE-2026-149566（sendmail 命令注入，2026-12-30 列入 CISA KEV；8.0 <8.0 U3n build 26005925 / 9.0.x <9.0.2.0400 build 26013648 / 9.1.x <9.1.2.0100 build 26005978，经 SOAP RetrieveServiceContent 版本查询读取 fullName 版本+build）、JetBrains TeamCity CVE-2026-111094（未授权 RCE，VulnCheck 已观察到利用尝试；<2026.2，2026.1 线 <2026.1.4、2025.11 线 <2025.11.8，登录页页脚版本）、Langfuse CVE-2026-160460（Worker RCE，CVSS 9.4；3.140.0-3.227.2 / 4.0.0-4.105.0，修复 3.227.3 / 4.106.0，/api/public/health 版本）；均为指纹/版本检测，不发送利用载荷

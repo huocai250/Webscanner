@@ -397,3 +397,49 @@ http:
         group: 1
         regex:
           - "\"version\"\\s*:\\s*\"([0-9.]+)\""
+---
+id: wvs-halopsa-cve-2026-160777
+info:
+  name: HaloPSA 未授权认证绕过/RCE (CVE-2026-160777 / CVE-2026-160778) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 HaloPSA 未授权实例信息接口 /api/InstanceInfo 返回的版本。
+    Halo2Shell 链：匿名 POST /api/Tickets 伪装 Slack 导入绕过认证
+    (CVE-2026-160777)，经资产字段 sqllookup 执行 SQL 创建管理员
+    API 应用，进而远程代码执行；同批 CVE-2026-160778 为
+    /api/kbarticle/vote 缺失授权。2026-12-28 公开、已观察到在野
+    利用，CVE-2026-160777 于 2026-12-31 列入 CISA KEV。受影响：
+    自托管 stable <2.250.115、beta 2.251.0-<2.264.9；修复版
+    2.250.115 / 2.264.9。本模板只做指纹/版本检测，只发只读 GET，
+    不发送工单、SQL 或任何利用载荷；接口被反代拦截或不返回版本
+    时不会命中，未命中不等于安全，需在 ? > About 核对版本，
+    已升级的也应按厂商指南排查入侵痕迹。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-160777
+    - https://www.cve.org/CVERecord?id=CVE-2026-160778
+    - https://blog.ostorlab.co/halo2shell-halopsa-unauthenticated-rce.html
+  tags: cve,cve2026,halopsa,halo,auth-bypass,rce,version-check,kev
+  metadata:
+    product: [halopsa, halo]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/api/InstanceInfo?include_mobile_info=true"
+    matchers-condition: and
+    matchers:
+      - type: regex
+        part: body
+        regex:
+          - "\"app_name\"\\s*:\\s*\"[^\"]*Halo"
+      - type: regex
+        part: body
+        regex:
+          - "\"app_version\"\\s*:\\s*\"([01]\\.[0-9]+\\.[0-9]+|2\\.(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9])\\.[0-9]+|2\\.250\\.(?:[0-9]{1,2}|1(?:0[0-9]|1[0-4]))|2\\.2(?:5[1-9]|6[0-3])\\.[0-9]+|2\\.264\\.[0-8])\""
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "\"app_version\"\\s*:\\s*\"([0-9.]+)\""

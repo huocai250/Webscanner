@@ -9,7 +9,7 @@
   <img alt="Python" src="https://img.shields.io/badge/python-%3E%3D3.10-blue">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="Modules" src="https://img.shields.io/badge/modules-90-orange">
-  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11907-red">
+  <img alt="PoC Templates" src="https://img.shields.io/badge/PoC%20templates-11908-red">
 </p>
 
 > **For authorized penetration testing and security research only.** Do not scan or test any system without the owner's written authorization.
