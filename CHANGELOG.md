@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### 🧪 每日 CVE 检测更新（2027-01-02）
+- nuclei-templates 上游 main（eefb2d55）自昨日同步点 8a6c3a6b 后 15 个提交均为 chore/CI（EPSS/KEV 标签/新签名 digest-v2/checksum/stats 及 CI 安全加固），无新增模板；同步其中 1 个实质元数据更新：CVE-2020-9425（rConfig 信息暴露）加 vkev 标签，跳过 4388 个仅 EPSS/签名 churn 的文件
+- 新增内置版本检测模板 1 个：WordPress Contest Gallery 插件 CVE-2026-160013（代码注入 RCE，CVSS 9.9、低权限认证，2027-01-01 公开；<35.0.3，修复 35.0.3，经插件 readme.txt 的 Stable tag 读取版本）；为指纹/版本检测，不发送利用载荷
+- 近 24-48h 核查：CISA KEV 最新目录仍为 2026-12-31 版（HaloPSA 已昨日处理），1 月 1-2 日无 KEV 新增；同批公开的 Dolibarr CVE-2026-163740（LDAP 空密码认证绕过，8.0.0-24.0.4）、NocoBase CVE-2026-163905（<2.2.59 越权）、Pexip Infinity CVE-2026-156884 因无可靠未授权版本指纹未收，避免误报
+- 模板总数 11908 → 11909（nuclei 11869、builtin 40）
+
 ### 🧪 每日 CVE 检测更新（2027-01-01）
 - nuclei-templates 上游 main（8a6c3a6b）自昨日同步点 83c103e4 后仅 6 个 chore 提交（EPSS/KEV 标签/签名/checksum），无新增模板；同步其中 3 个实质元数据更新：CVE-2022-4375（Mingsoft MCMS SQL 注入）、CVE-2026-63189（Dialoqbase 路径穿越）、CVE-2026-68524（Apache OFBiz RCE）加 vkev 标签，跳过 4171 个仅 EPSS/签名 churn 的文件
 - 新增内置版本检测模板 1 个：HaloPSA CVE-2026-160777 / CVE-2026-160778（Halo2Shell 未授权认证绕过/RCE，2026-12-31 列入 CISA KEV；自托管 stable <2.250.115、beta 2.251.0-<2.264.9，修复 2.250.115 / 2.264.9，经未授权 /api/InstanceInfo 读取 app_version）；为指纹/版本检测，不发送利用载荷

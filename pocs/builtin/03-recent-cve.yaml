@@ -443,3 +443,44 @@ http:
         group: 1
         regex:
           - "\"app_version\"\\s*:\\s*\"([0-9.]+)\""
+---
+id: wvs-contest-gallery-cve-2026-160013
+info:
+  name: WordPress Contest Gallery 插件 RCE (CVE-2026-160013) 版本检测
+  author: huocai250
+  severity: critical
+  category: 远程代码执行
+  description: |
+    检测 WordPress Contest Gallery 插件 readme.txt 暴露的 Stable tag
+    版本。CVE-2026-160013 为代码注入漏洞，35.0.3 之前版本可被低权限
+    认证用户远程代码执行/包含，CVSS 9.9（PR:L、S:C），2027-01-01 公开；修复版 35.0.3。
+    本模板只做指纹/版本检测，只发只读 GET 读取插件 readme.txt，
+    不发送任何利用载荷；readme 被服务器拦截或插件目录改名时不会
+    命中，未命中不等于安全，需在 WordPress 后台插件列表核对版本，
+    已升级的也应排查 uploads 目录与管理员账号等入侵痕迹。
+  reference:
+    - https://www.cve.org/CVERecord?id=CVE-2026-160013
+    - https://patchstack.com/database/wordpress/plugin/contest-gallery/vulnerability/wordpress-contest-gallery-plugin-35-0-3-remote-code-execution-rce-vulnerability
+  tags: cve,cve2026,wordpress,contest-gallery,rce,version-check
+  metadata:
+    product: [wordpress, contest-gallery]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/wp-content/plugins/contest-gallery/readme.txt"
+    matchers-condition: and
+    matchers:
+      - type: word
+        part: body
+        words:
+          - "Contest Gallery"
+      - type: regex
+        part: body
+        regex:
+          - "Stable tag:\\s*((?:[0-9]|[12][0-9]|3[0-4])\\.[0-9]+\\.[0-9]+|35\\.0\\.[0-2])[\\r\\n]"
+    extractors:
+      - type: regex
+        part: body
+        group: 1
+        regex:
+          - "Stable tag:\\s*([0-9.]+)"
